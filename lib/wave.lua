@@ -14,7 +14,12 @@ local Fd = require("fades")
 
 local M = {}
 
-local DB_MIN, DB_MAX = -48, 6 -- vertical scale for envelope drawing
+-- Vertical scale for the envelope: plain volume (gain), like REAPER's item fades and its fade-shape menu, so a
+-- shape looks the same here as in its picture. The top is +3 dB, or a little above the throw if it is louder;
+-- it is kept fixed while a handle is dragged.
+local DB_MIN, DB_MAX = -30, 6 -- level handle range (same as the Send level slider)
+local TOP_MIN = 10 ^ (3 / 20)
+M.vtop = TOP_MIN
 
 local peaks = { key = nil, mins = {}, maxs = {} }
 
@@ -110,12 +115,16 @@ function M.draw(p)
   local dl = ImGui.GetWindowDrawList(ctx)
   local function tx(t) return x0 + (t - v0) / (v1 - v0) * w end
   local function xt(x) return v0 + (x - x0) / w * (v1 - v0) end
-  local function gy(g) -- gain -> y (dB scale; 0 gain at the bottom)
-    local db = db_of(g)
-    if db <= DB_MIN then return y0 + h end
-    return y0 + h - (math.min(db, DB_MAX) - DB_MIN) / (DB_MAX - DB_MIN) * h
+  if not M.dragging then
+    local top = TOP_MIN
+    if p.draft then top = math.max(top, 10 ^ (p.draft.level_db / 20) * 1.15) end
+    M.vtop = top
   end
-  local function yg(y) local db = DB_MIN + (y0 + h - y) / h * (DB_MAX - DB_MIN) return db end
+  local vtop = M.vtop
+  local function gy(g) -- gain -> y (linear volume; 0 at the bottom, vtop at the top)
+    return y0 + h - math.max(0, math.min(g, vtop)) / vtop * h
+  end
+  local function yg(y) return db_of((y0 + h - y) / h * vtop) end -- y -> dB
 
   ImGui.DrawList_PushClipRect(dl, x0, y0, x0 + w, y0 + h, true)
   ImGui.DrawList_AddRectFilled(dl, x0, y0, x0 + w, y0 + h, 0x1C1C1CFF)
@@ -129,6 +138,10 @@ function M.draw(p)
       ImGui.DrawList_AddLine(dl, x0 + c - 1, mid - b * h * 0.48, x0 + c - 1, mid - a * h * 0.48, 0x5A7A9AFF, 1)
     end
   end
+  -- 0 dB reference line
+  local y0db = gy(1)
+  ImGui.DrawList_AddLine(dl, x0, y0db, x0 + w, y0db, 0xFFFFFF22, 1)
+  ImGui.DrawList_AddText(dl, x0 + w - 34, y0db - 14, 0xFFFFFF60, "0 dB")
   -- word boundaries and labels
   for _, wd in ipairs(p.words or {}) do
     if wd.t1 > v0 and wd.t0 < v1 then
@@ -201,7 +214,7 @@ function M.draw(p)
       elseif M.dragging == "d" then
         d.d = math.max(t, o.c)
       elseif M.dragging == "level" then
-        d.level_db = math.max(DB_MIN + 1, math.min(DB_MAX, yg(my)))
+        d.level_db = math.max(DB_MIN, math.min(DB_MAX, yg(my)))
       elseif M.dragging == "cursor" then
         if playing then M.cursor_preview = t else reaper.SetEditCurPos(t, false, false) end
         changed = false
