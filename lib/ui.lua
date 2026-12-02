@@ -808,8 +808,8 @@ end
 
 -- Top of REAPER's volume envelope lanes: Preferences > Editing Behavior > Envelope Display > "Volume envelope range"
 -- (choices -inf..+0dB / +6dB / +12dB / +24dB), stored in the ini setting "volenvrange" (not documented).
--- Only confirmed values are mapped: on macOS, volenvrange = 2 while the preference shows -inf..+6dB
--- (REAPER 7.61). Any other value draws up to +6 dB and is reported (second return value) instead of guessed.
+-- Only confirmed values are mapped: on macOS (REAPER 7.61), volenvrange = 2 while the preference shows -inf..+6dB
+-- Any other value draws up to +6 dB and is reported (second return value) instead of guessed.
 local RANGE_TOP = { [2] = 6 }
 local function env_top_db()
   if not reaper.get_config_var_string then return 6, nil end

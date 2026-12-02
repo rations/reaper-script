@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Check every reaper.* and ImGui.* name used by the script against the locally generated docs.
 
-For each REAPER function: is it in the Mac doc (7.61), the Linux doc (7.59) and the online doc (7.86)?
+For each REAPER function: is it in the macOS doc (7.61), the Linux doc (7.59) and the online doc (7.86)?
 For each ImGui name: is it in the ReaImGui 0.10.0.5 doc, and since which ReaImGui version?
 Exit code 1 if anything is missing from the Mac doc or the ReaImGui doc.
 Usage: python3 -I tools/check_api.py [files...]   (default: VocalFX.lua lib/*.lua)"""
 import glob, html, os, re, sys
 
-REF = os.path.expanduser("reference")
+# Reference docs folder: $VOCALFX_REF, else reference/ in the repo (not committed; e.g. a link to wherever the
+# docs are kept). It holds reascript/reascripthelp-*.html (REAPER: Help > ReaScript documentation, saved per
+# REAPER version) and reaimgui/release/reaper_imgui_doc.html (ReaImGui: its "ReaImGui documentation" action).
+REF = os.environ.get("VOCALFX_REF") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "reference")
 DOCS = {
     "mac7.61": REF + "/reascript/reascripthelp-7.61-mac.html",
     "linux7.59": REF + "/reascript/reascripthelp-7.59-linux.html",

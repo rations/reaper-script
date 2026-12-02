@@ -1,2 +1,4 @@
 *.wav
 *.log
+/reference
+tools/deploy-host.local

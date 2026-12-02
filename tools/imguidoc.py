@@ -2,7 +2,12 @@
 """Print the Lua signature, description and minimum version of ReaImGui functions/constants.
 Usage: python3 -I tools/imguidoc.py Name [Name...]   (names without the ImGui. prefix)"""
 import html, os, re, sys
-doc = os.path.expanduser("reference/reaimgui/release/reaper_imgui_doc.html")
+
+# Reference docs folder: $VOCALFX_REF, else reference/ in the repo (not committed; e.g. a link to wherever the
+# docs are kept). It holds reascript/reascripthelp-*.html (REAPER: Help > ReaScript documentation, saved per
+# REAPER version) and reaimgui/release/reaper_imgui_doc.html (ReaImGui: its "ReaImGui documentation" action).
+REF = os.environ.get("VOCALFX_REF") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "reference")
+doc = os.path.join(REF, "reaimgui", "release", "reaper_imgui_doc.html")
 t = open(doc, encoding="utf-8").read()
 for name in sys.argv[1:]:
     m = re.search(r'<details id="%s"><summary>([^<]*)</summary>(.*?)</details>' % re.escape(name), t, re.S)
