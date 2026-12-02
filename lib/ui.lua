@@ -874,6 +874,19 @@ local function draw_wave_panel()
     if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Play from the edit cursor (white line)") end
   end
   ImGui.SameLine(ctx)
+  -- REAPER's Repeat (transport loop button): read every frame, so both always show the same
+  local looping = reaper.GetSetRepeat(-1) == 1
+  if looping then ImGui.PushStyleColor(ctx, ImGui.Col_Button, 0x3C6496FF) end
+  if ImGui.Button(ctx, "Loop") then reaper.GetSetRepeat(2) end -- (> 1 = toggle)
+  if looping then ImGui.PopStyleColor(ctx) end
+  if ImGui.IsItemHovered(ctx) then
+    -- 40621 = Options: Toggle loop points linked to time selection (found with kbd_getTextFromCmd, REAPER 7.61)
+    local linked = reaper.GetToggleCommandState(40621) ~= 0
+    local where = linked and "between the time-selection tabs" or "between REAPER's loop points (not linked to the time selection)"
+    ImGui.SetTooltip(ctx, (looping and "Loop is on: playback repeats " .. where .. ".\nClick to switch it off."
+      or "Loop playback " .. where .. ".") .. "\nSame as the Repeat button in REAPER's transport.")
+  end
+  ImGui.SameLine(ctx)
   local rv, v = ImGui.Checkbox(ctx, "Snap to grid", st.cfg.snap)
   if rv then st.cfg.snap = v C.set("snap", v) end
   if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Handles snap to REAPER's grid (follows the project tempo).") end
