@@ -26,6 +26,7 @@ M.defaults = {
   fade_in_shape = 1,   -- REAPER fade type 1..7 for the rise (1 = linear); see fades.lua
   fade_out_shape = 0,  -- REAPER fade type 1..7 for the tail, or 0 = natural tail (even fall in dB)
   snap = false,        -- throw editor: snap handles to REAPER's grid
+  autoscroll = true,   -- throw editor: follow playback (page jumps) and the edit cursor
   live_preview = true, -- throw editor: hear the throw while shaping it, before Apply (preview.lua)
   audition = true,     -- after Whole/End, play from shortly before the new throw
   preroll_ms = 1000,   -- how far before the throw playback starts
@@ -33,7 +34,7 @@ M.defaults = {
 
 local NUMERIC = { threads = true, end_ms = true, hold_ms = true, level_db = true, ramp_ms = true, refine_db = true,
   preroll_ms = true, fade_in_ms = true, fade_out_ms = true, fade_in_shape = true, fade_out_shape = true }
-local BOOLEAN = { refine = true, audition = true, snap = true, live_preview = true }
+local BOOLEAN = { refine = true, audition = true, snap = true, live_preview = true, autoscroll = true }
 
 function M.get(key)
   local v = reaper.GetExtState(SECTION, key)

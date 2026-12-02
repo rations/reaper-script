@@ -139,6 +139,7 @@ local function audition(t)
     reaper.SetEditCurPos(start, false, false)
     reaper.OnPlayButton()
   end
+  st.last_cursor = reaper.GetCursorPosition() -- our own move: the throw editor's view stays on the throw
 end
 
 -- A setting's length in seconds at time t: ms, or a note value following the tempo map.
@@ -748,6 +749,8 @@ end
 -- loaded as it was applied (handles, level, shapes, points) so it can be edited again; `new` = ignore it.
 local function reset_draft(new)
   Pv.stop() -- a drag preview goes; the stored throws are checked against the real envelope
+  local keep_view = st.keep_view
+  st.keep_view = nil
   st.base_key = nil  -- the next frame takes the new draft as "what is in the envelope" (nothing is written)
   local spans = target_spans()
   if #spans ~= 1 then st.draft = nil return end
@@ -763,6 +766,9 @@ local function reset_draft(new)
       in_shape = st.cfg.fade_in_shape, out_shape = st.cfg.fade_out_shape, pts = {} }
   end
   st.draft.sel = { spans[1].t0, spans[1].t1 }
+  st.view_set = true
+  -- picked in the waveform (or a time selection made there): the view stays if the throw fits in it
+  if keep_view and math.min(spans[1].t0, st.draft.a) >= st.view0 and st.draft.d <= st.view1 then return end
   local v0, v1 = math.min(spans[1].t0, st.draft.a) - 0.4, st.draft.d + 0.6
   if v1 - v0 < 1.5 then local m = (v0 + v1) / 2 v0, v1 = m - 0.75, m + 0.75 end
   st.view0, st.view1 = math.max(0, v0), v1
@@ -869,44 +875,56 @@ local function draw_wave_panel()
   local rv, v = ImGui.Checkbox(ctx, "Snap to grid", st.cfg.snap)
   if rv then st.cfg.snap = v C.set("snap", v) end
   if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Handles snap to REAPER's grid (follows the project tempo).") end
+  ImGui.SameLine(ctx)
+  rv, v = ImGui.Checkbox(ctx, "Auto-scroll", st.cfg.autoscroll)
+  if rv then st.cfg.autoscroll = v C.set("autoscroll", v) end
+  if ImGui.IsItemHovered(ctx) then
+    ImGui.SetTooltip(ctx, "The waveform follows playback (a page at a time) and jumps to the edit cursor\n" ..
+      "when it is moved elsewhere (e.g. by clicking REAPER's timeline).\nUntick to keep the waveform where it is.")
+  end
 
   local d = st.draft
   if not d or not s then Pv.stop() end
   if not d then
     ImGui.TextDisabled(ctx, "Select one word, a run of neighbouring words, or a time selection to shape a throw here.")
-    return
-  end
-  ImGui.AlignTextToFramePadding(ctx)
-  ImGui.Text(ctx, "Fade-in shape")
-  ImGui.SameLine(ctx)
-  shape_picker("fade_in_shape", true, d)
-  ImGui.SameLine(ctx, 0, 18)
-  ImGui.Text(ctx, "Tail shape")
-  ImGui.SameLine(ctx)
-  shape_picker("fade_out_shape", false, d)
-  local npts = #(d.pts or {})
-  ImGui.SameLine(ctx, 0, 18)
-  if npts > 0 then
-    if ImGui.SmallButton(ctx, string.format("Clear points (%d)", npts)) then d.pts = {} end
-  else
-    ImGui.TextDisabled(ctx, "Double-click the orange line to add a point")
-  end
-  if d.loaded then
-    ImGui.TextColored(ctx, COL_PULSED, string.format("Throw on %s", s and s.label or "?"))
-    if ImGui.IsItemHovered(ctx) then
-      ImGui.SetTooltip(ctx, "This is the throw in the envelope, as you last left it.\n" ..
-        "Every change here is written straight away (one undo step each; Cmd+Z undoes).")
+    if not st.view_set then -- nothing shown yet: start around the edit cursor
+      local cur = reaper.GetCursorPosition()
+      st.view0 = math.max(0, cur - 0.5)
+      st.view1, st.view_set = st.view0 + 3, true
     end
   else
-    ImGui.TextDisabled(ctx, "New throw")
-    if ImGui.IsItemHovered(ctx) then
-      ImGui.SetTooltip(ctx, "Made from the settings on the right; not in the envelope yet.\n" ..
-        "It is written as soon as you change anything here (or use Whole / End).")
+    ImGui.AlignTextToFramePadding(ctx)
+    ImGui.Text(ctx, "Fade-in shape")
+    ImGui.SameLine(ctx)
+    shape_picker("fade_in_shape", true, d)
+    ImGui.SameLine(ctx, 0, 18)
+    ImGui.Text(ctx, "Tail shape")
+    ImGui.SameLine(ctx)
+    shape_picker("fade_out_shape", false, d)
+    local npts = #(d.pts or {})
+    ImGui.SameLine(ctx, 0, 18)
+    if npts > 0 then
+      if ImGui.SmallButton(ctx, string.format("Clear points (%d)", npts)) then d.pts = {} end
+    else
+      ImGui.TextDisabled(ctx, "Double-click the orange line to add a point")
     end
+    if d.loaded then
+      ImGui.TextColored(ctx, COL_PULSED, string.format("Throw on %s", s and s.label or "?"))
+      if ImGui.IsItemHovered(ctx) then
+        ImGui.SetTooltip(ctx, "This is the throw in the envelope, as you last left it.\n" ..
+          "Every change here is written straight away (one undo step each; Cmd+Z undoes).")
+      end
+    else
+      ImGui.TextDisabled(ctx, "New throw")
+      if ImGui.IsItemHovered(ctx) then
+        ImGui.SetTooltip(ctx, "Made from the settings on the right; not in the envelope yet.\n" ..
+          "It is written as soon as you change anything here (or use Whole / End).")
+      end
+    end
+    ImGui.SameLine(ctx)
+    ImGui.TextDisabled(ctx, string.format("start %s · open %.0f ms · until %s · tail %.0f ms (%.2f beats) · level %s dB",
+      fmt_time(d.a), (d.c - d.a) * 1000, fmt_time(d.c), (d.d - d.c) * 1000, Tm.qn_between(d.c, d.d), Wv.fmt_db(d.level_db)))
   end
-  ImGui.SameLine(ctx)
-  ImGui.TextDisabled(ctx, string.format("start %s · open %.0f ms · until %s · tail %.0f ms (%.2f beats) · level %s dB",
-    fmt_time(d.a), (d.c - d.a) * 1000, fmt_time(d.c), (d.d - d.c) * 1000, Tm.qn_between(d.c, d.d), Wv.fmt_db(d.level_db)))
   local env = s and S.peek_env(st.src, s.idx) or nil
   local top_db, unknown_range = env_top_db()
   if unknown_range then
@@ -915,12 +933,36 @@ local function draw_wave_panel()
   end
   -- the send envelope's scaling (read only; the envelope is not activated here)
   local senv = s and reaper.GetTrackSendInfo_Value(st.src, 0, s.idx, "P_ENV:<VOLENV")
-  d.mode = (senv and reaper.ValidatePtr2(0, senv, "TrackEnvelope*")) and reaper.GetEnvelopeScalingMode(senv) or 1
+  if d then d.mode = (senv and reaper.ValidatePtr2(0, senv, "TrackEnvelope*")) and reaper.GetEnvelopeScalingMode(senv) or 1 end
+  -- Auto-scroll (page jumps), not while something is being dragged:
+  --  * playback: when the play line leaves the page it was on (runs off the right edge, loops or jumps back), or
+  --    playback starts outside the view. A word clicked elsewhere during playback stays in view until then.
+  --    Less than a page before the view (e.g. the pre-roll of "Play throw") it is left to run into the view.
+  --  * the edit cursor was moved outside the view (e.g. a click in REAPER's timeline).
+  local cur = reaper.GetCursorPosition()
+  if st.cfg.autoscroll and not (Wv.dragging or st.panel_active) then
+    if playing then
+      local pp = reaper.GetPlayPosition()
+      local inside = pp >= st.view0 and pp <= st.view1
+      local coming = pp < st.view0 and st.view0 - pp <= st.view1 - st.view0
+      if not inside and not coming and (st.pp_was_in or not st.was_playing) then
+        st.view0, st.view1 = Wv.follow(st.view0, st.view1, pp)
+      end
+    end
+    if st.last_cursor and math.abs(cur - st.last_cursor) > 1e-9 then
+      st.view0, st.view1 = Wv.follow(st.view0, st.view1, cur)
+    end
+  end
+  st.last_cursor, st.was_playing = cur, playing
+  if playing then
+    local pp = reaper.GetPlayPosition()
+    st.pp_was_in = pp >= st.view0 and pp <= st.view1
+  end
   Wv.draw({ ImGui = ImGui, ctx = ctx, track = st.src, words = st.words, view0 = st.view0, view1 = st.view1,
     draft = d, env = env, snap = st.cfg.snap, top_db = top_db, height = math.max(80, select(2, ImGui.GetContentRegionAvail(ctx)) - 4) })
   -- Changes are written as they are made: while dragging, a live preview (heard straight away, no undo point);
   -- on release (or any other change: shape, deleted point...) the throw is written for real as one undo step.
-  if s then
+  if s and d then
     local ramp = st.cfg.ramp_ms / 1000
     local key = Pv.key(d, ramp, s.idx)
     if not st.base_key then st.base_key = key end

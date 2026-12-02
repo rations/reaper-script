@@ -89,6 +89,15 @@ function M.draft_gain(d, t)
   return g * d.fn.out((t - d.c) / (d.d - d.c))
 end
 
+-- Auto-scroll by pages: the view (v0..v1) moved so that t is in it, 5 % from its left edge, same width,
+-- never before 0. Unchanged when t is already in the view.
+function M.follow(v0, v1, t)
+  if t >= v0 and t <= v1 then return v0, v1 end
+  local w = v1 - v0
+  local a = math.max(0, t - 0.05 * w)
+  return a, a + w
+end
+
 --[[ Draw the editor and handle dragging.
   p = { ImGui=, ctx=, track=, words=, view0=, view1=, draft={a,b,c,d,level_db}|nil, env=existing envelope|nil,
         snap=bool, height=number }
