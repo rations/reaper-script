@@ -152,8 +152,9 @@ end
   in_shape:  REAPER fade type 1..7 for the rise (default 1, linear); see fades.lua.
   out_shape: REAPER fade type 1..7 for the tail, or 0 (default) = natural tail: even in dB, gain -> gain - 40 dB
              over 4 linear points, then 0.
-  Shaped fades are written as short linear segments (point shape 0, as in a hand-drawn reference pulse), each point
-  at gain * curve(x). REAPER interpolates straight lines in fader units, so fades.inner_points places points where
+  The shapes apply to the envelope's own value (fades.base), so REAPER's envelope lane shows the shape pictures'
+  curves. Shaped fades are written as short linear segments (point shape 0, as in a hand-drawn reference pulse),
+  each point at gain * curve(x). REAPER interpolates straight lines in fader units, so fades.inner_points places points where
   needed to stay within 0.1 dB of the curve (checked by tests/fade_write_test.lua).
   pts: optional user points { {sec="in"|"hold"|"out", x=0..1 across that section, r=gain fraction}, ... };
        the curve passes through them (fades.curve). Without points in a section it is written as before.

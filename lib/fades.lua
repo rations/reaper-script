@@ -8,7 +8,8 @@
 --   fade-out: (0,0)  (1,0)  (2,-1)  (3,+1)  (4,-1)  (5,0)  (6,0)
 -- and the item's audio was read back. Each measured gain curve equals the formula below to within 0.0001 at all
 -- 101 measured points, and every fade-out is the mirror image of the same type's fade-in.
--- These are amplitude (gain) curves, as REAPER applies them to item audio.
+-- These are amplitude (gain) curves, as REAPER applies them to item audio. For throws they shape the envelope's
+-- own value instead (see M.base), so the envelope lane shows the pictured curve.
 
 local M = {}
 
@@ -94,15 +95,22 @@ end
 -- f(x) = gain fraction at x (0..1), level = throw gain, len = fade length in seconds (limits the smallest step).
 -- Returns the inner points { {x, gain}, ... } in order (the caller writes the x = 0 and x = 1 points).
 -- Below -60 dB under the throw level (QUIET) the check is on level instead of dB.
-M.TOL_DB, M.QUIET, M.MIN_STEP = 0.1, 0.001, 0.0002
+-- The lane (the envelope's own value, as REAPER draws it) also stays within TOL_LANE of the throw level's height,
+-- so the envelope lane shows the shape picture's curve.
+M.TOL_DB, M.QUIET, M.MIN_STEP, M.TOL_LANE = 0.1, 0.001, 0.0002, 0.004
 function M.inner_points(f, level, mode, len)
   local pts = {}
   local function db(g) return 20 * math.log(math.max(g, 1e-12), 10) end
+  local rtop = reaper.ScaleToEnvelopeMode(mode, level)
   local function ok(x0, x1)
     local g0, g1 = level * f(x0), level * f(x1)
+    local r0, r1 = reaper.ScaleToEnvelopeMode(mode, g0), reaper.ScaleToEnvelopeMode(mode, g1)
     for j = 1, 3 do
       local x = x0 + (x1 - x0) * j / 4
       local want = level * f(x)
+      if rtop > 0 and math.abs(r0 + (r1 - r0) * j / 4 - reaper.ScaleToEnvelopeMode(mode, want)) > M.TOL_LANE * rtop then
+        return false
+      end
       local got = lerp_gain(mode, g0, g1, j / 4)
       if want < level * M.QUIET then
         if math.abs(got - want) > level * M.QUIET then return false end
@@ -131,11 +139,20 @@ end
 -- A throw has three sections: "in" (fade-in, A->B), "hold" (B->C, flat at the level) and "out" (tail, C->D).
 -- Base curve of a section, as a gain fraction of the throw level at x (0..1 across the section).
 -- level/mode are needed for the natural tail, whose real curve depends on the envelope's scaling.
+-- The 7 shapes are applied to the envelope's own value (its scale, as REAPER's envelope lane and the throw editor
+-- draw it: fader scaling for send volume), not to gain: the envelope then has the shape shown in the shape
+-- pictures (Type 1 is a straight line in the lane). The natural tail is defined in dB and stays as it is.
+local function in_env_scale(g, level, mode)
+  local rtop = reaper.ScaleToEnvelopeMode(mode or 1, level or 1)
+  if not level or level <= 0 or rtop <= 0 then return g end
+  return function(x) return reaper.ScaleFromEnvelopeMode(mode or 1, g(x) * rtop) / level end
+end
+
 function M.base(sec, in_shape, out_shape, level, mode)
-  if sec == "in" then return function(x) return M.fade_in(in_shape, x) end end
+  if sec == "in" then return in_env_scale(function(x) return M.fade_in(in_shape, x) end, level, mode) end
   if sec == "out" then
     if out_shape == M.NATURAL then return function(x) return M.natural_gain(level, x, mode) / level end end
-    return function(x) return M.fade_out(out_shape, x) end
+    return in_env_scale(function(x) return M.fade_out(out_shape, x) end, level, mode)
   end
   return function() return 1 end
 end

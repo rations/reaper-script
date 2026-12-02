@@ -68,7 +68,11 @@ check(math.abs(Dv.values(d).hold_ms - 300) < 1e-6 and math.abs(Dv.values(d).tail
   "panel values read back from the draft")
 commit(d)
 check(math.abs(val(T0 + 0.75) - 10 ^ (-12 / 20)) < 1e-3, "envelope: new level -12 dB, open until word end + 300 ms")
-check(math.abs(val(T0 + 0.9 + 0.25) - 0.5 * 10 ^ (-12 / 20)) < 3e-3, "envelope: linear 500 ms tail (half way = half)")
+do -- linear in the envelope lane (the shape picture): half way down = half the level's lane height
+  local m = reaper.GetEnvelopeScalingMode(env())
+  local half = reaper.ScaleFromEnvelopeMode(m, 0.5 * reaper.ScaleToEnvelopeMode(m, 10 ^ (-12 / 20)))
+  check(math.abs(val(T0 + 0.9 + 0.25) - half) < 3e-3, "envelope: linear 500 ms tail (half way = half the lane height)")
+end
 check(val(T0 + 1.45) < 1e-6, "envelope: old tail (to word end + 1.0 s) is gone")
 local f = Th.find(src, d1, env(), word[1], word[2])
 check(f ~= nil and math.abs(f.level_db + 12) < 1e-9 and math.abs(f.d - (T0 + 1.4)) < 1e-9 and f.out_shape == 1,
