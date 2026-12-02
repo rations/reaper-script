@@ -14,12 +14,12 @@ local Fd = require("fades")
 
 local M = {}
 
--- Vertical scale for the envelope: plain volume (gain), like REAPER's item fades and its fade-shape menu, so a
--- shape looks the same here as in its picture. The top is +3 dB, or a little above the throw if it is louder;
--- it is kept fixed while a handle is dragged.
+-- Vertical scale for the envelope: the same as REAPER's envelope lane. Height is REAPER's own envelope value
+-- (ScaleToEnvelopeMode with the send envelope's scaling mode: fader scaling for send volume), from -inf at the
+-- bottom to the volume envelope range's top (p.top_db) at the top. Measured on REAPER 7.61 (fader scaling):
+-- -inf = 0, -60 dB = 79.5, -24 dB = 313.3, -6 dB = 592.8, 0 dB = 716.2, +6 dB = 852.3, +12 dB = 1000.
 local DB_MIN, DB_MAX = -30, 6 -- level handle range (same as the Send level slider)
-local TOP_MIN = 10 ^ (3 / 20)
-M.vtop = TOP_MIN
+local GRID_DB = { 12, 6, 0, -6, -12, -18, -24, -36, -48, -60, -90 }
 
 local peaks = { key = nil, mins = {}, maxs = {} }
 
@@ -130,16 +130,17 @@ function M.draw(p)
   local dl = ImGui.GetWindowDrawList(ctx)
   local function tx(t) return x0 + (t - v0) / (v1 - v0) * w end
   local function xt(x) return v0 + (x - x0) / w * (v1 - v0) end
-  if not M.dragging then
-    local top = TOP_MIN
-    if p.draft then top = math.max(top, 10 ^ (p.draft.level_db / 20) * 1.15) end
-    M.vtop = top
+  local mode = (p.draft and p.draft.mode) or (p.env and reaper.GetEnvelopeScalingMode(p.env)) or 1
+  local top_gain = 10 ^ ((p.top_db or 6) / 20)
+  local rmax = reaper.ScaleToEnvelopeMode(mode, top_gain)
+  local function gy(g) -- gain -> y, as REAPER's envelope lane draws it
+    local r = reaper.ScaleToEnvelopeMode(mode, math.max(0, math.min(g, top_gain)))
+    return y0 + h - r / rmax * h
   end
-  local vtop = M.vtop
-  local function gy(g) -- gain -> y (linear volume; 0 at the bottom, vtop at the top)
-    return y0 + h - math.max(0, math.min(g, vtop)) / vtop * h
+  local function gain_at_y(y) -- y -> gain
+    return reaper.ScaleFromEnvelopeMode(mode, math.max(0, math.min(1, (y0 + h - y) / h)) * rmax)
   end
-  local function yg(y) return db_of((y0 + h - y) / h * vtop) end -- y -> dB
+  local function yg(y) return db_of(gain_at_y(y)) end -- y -> dB
 
   ImGui.DrawList_PushClipRect(dl, x0, y0, x0 + w, y0 + h, true)
   ImGui.DrawList_AddRectFilled(dl, x0, y0, x0 + w, y0 + h, 0x1C1C1CFF)
@@ -153,10 +154,20 @@ function M.draw(p)
       ImGui.DrawList_AddLine(dl, x0 + c - 1, mid - b * h * 0.48, x0 + c - 1, mid - a * h * 0.48, 0x5A7A9AFF, 1)
     end
   end
-  -- 0 dB reference line
-  local y0db = gy(1)
-  ImGui.DrawList_AddLine(dl, x0, y0db, x0 + w, y0db, 0xFFFFFF22, 1)
-  ImGui.DrawList_AddText(dl, x0 + w - 34, y0db - 14, 0xFFFFFF60, "0 dB")
+  -- dB grid like REAPER's envelope lane (labels only where there is room), -inf at the bottom
+  local last_y = y0 - 100
+  for _, gdb in ipairs(GRID_DB) do
+    if gdb <= (p.top_db or 6) then
+      local yy = gy(10 ^ (gdb / 20))
+      if yy - last_y >= 13 and y0 + h - yy >= 13 then
+        ImGui.DrawList_AddLine(dl, x0, yy, x0 + w, yy, gdb == 0 and 0xFFFFFF30 or 0xFFFFFF14, 1)
+        ImGui.DrawList_AddText(dl, x0 + w - 30, (yy - y0 < 13) and (yy + 1) or (yy - 13), 0xFFFFFF60,
+          (gdb > 0 and "+" or "") .. gdb)
+        last_y = yy
+      end
+    end
+  end
+  ImGui.DrawList_AddText(dl, x0 + w - 30, y0 + h - 14, 0xFFFFFF60, "-inf")
   -- word boundaries and labels
   for _, wd in ipairs(p.words or {}) do
     if wd.t1 > v0 and wd.t0 < v1 then
@@ -309,8 +320,10 @@ function M.draw(p)
           local tg = s0 + M.grab.x * (s1 - s0) + (mx - M.grab.mx) / w * (v1 - v0)
           if p.snap then tg = reaper.SnapToGrid(0, tg) end
           if lo <= hi then q.x = math.max(lo, math.min(hi, (tg - s0) / (s1 - s0))) end
-          local gain = M.grab.r * gtop + (M.grab.my - my) / h * vtop
-          q.r = math.max(0, math.min(vtop, gain)) / gtop
+          -- vertical movement in REAPER's envelope scale, like dragging a point in its envelope lane
+          local r0 = reaper.ScaleToEnvelopeMode(mode, M.grab.r * gtop)
+          local gain = reaper.ScaleFromEnvelopeMode(mode, math.max(0, math.min(rmax, r0 + (M.grab.my - my) / h * rmax)))
+          q.r = gain / gtop
         end
       elseif M.dragging == "cursor" then
         if playing then M.cursor_preview = t else reaper.SetEditCurPos(t, false, false) end

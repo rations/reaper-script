@@ -691,6 +691,20 @@ local function draft_signature()
   return table.concat(parts, "|")
 end
 
+-- Top of REAPER's volume envelope lanes: Preferences > Editing Behavior > Envelope Display > "Volume envelope range",
+-- read from the ini setting "volenvrange". REAPER lists the choices in this order: -inf..+0dB, -inf..+6dB,
+-- -inf..+12dB, -inf..+24dB (strings in the REAPER 7.61 binary); the value is taken as that position.
+-- (Not documented; checked against what REAPER's preferences show on macOS.)
+local RANGE_TOP = { [0] = 0, [1] = 6, [2] = 12, [3] = 24 }
+local function env_top_db()
+  if reaper.get_config_var_string then
+    local ok, v = reaper.get_config_var_string("volenvrange")
+    local top = ok and RANGE_TOP[tonumber(v) or -1]
+    if top then return top end
+  end
+  return 6
+end
+
 local function draw_wave_panel()
   if not st.src then Pv.stop() return end
   local sig = draft_signature()
@@ -798,7 +812,7 @@ local function draw_wave_panel()
   local senv = s and reaper.GetTrackSendInfo_Value(st.src, 0, s.idx, "P_ENV:<VOLENV")
   d.mode = (senv and reaper.ValidatePtr2(0, senv, "TrackEnvelope*")) and reaper.GetEnvelopeScalingMode(senv) or 1
   Wv.draw({ ImGui = ImGui, ctx = ctx, track = st.src, words = st.words, view0 = st.view0, view1 = st.view1,
-    draft = d, env = env, snap = st.cfg.snap, height = math.max(80, select(2, ImGui.GetContentRegionAvail(ctx)) - 4) })
+    draft = d, env = env, snap = st.cfg.snap, top_db = env_top_db(), height = math.max(80, select(2, ImGui.GetContentRegionAvail(ctx)) - 4) })
   -- live preview: rewrite the envelope when the draft changes (at most every 40 ms while dragging)
   if st.cfg.live_preview and s then
     local ramp = st.cfg.ramp_ms / 1000
