@@ -2,9 +2,9 @@
 --
 -- Stored in the project (SetProjExtState), one JSON list per source track + return track (by GUID, so it survives
 -- reordering tracks and sends), oldest first:
---   { {a=, b=, c=, d=, level_db=, in_shape=, out_shape=, pts={...}, sel={t0, t1}, fp={...}}, ... }
+--   { {a=, b=, c=, d=, level_db=, in_shape=, out_shape=, pts={...}, sel={t0, t1}, notes={...}, fp={...}}, ... }
 -- a..d / level / shapes / pts are the throw editor's draft (see wave.lua, fades.lua); sel = the words / time
--- selection the throw was made for. fp ("fingerprint") = the send envelope's values at FP_N times across the
+-- selection the throw was made for; notes = note value chosen per length ("1/8"..., see ui.lua). fp ("fingerprint") = the send envelope's values at FP_N times across the
 -- throw, read right after writing it.
 -- A throw counts as "in the envelope" while the envelope still gives those values. Older versions are kept (up to
 -- MAX per return), so after Undo/Redo the version that is back in the envelope is found again.
@@ -61,8 +61,13 @@ end
 local function copy(t)
   local pts = {}
   for _, q in ipairs(t.pts or {}) do pts[#pts + 1] = { sec = q.sec, x = q.x, r = q.r } end
+  local notes
+  if type(t.notes) == "table" then
+    notes = {}
+    for k, v in pairs(t.notes) do notes[k] = v end
+  end
   return { a = t.a, b = t.b, c = t.c, d = t.d, level_db = t.level_db, in_shape = t.in_shape, out_shape = t.out_shape,
-    pts = pts, sel = t.sel and { t.sel[1], t.sel[2] } or nil }
+    pts = pts, sel = t.sel and { t.sel[1], t.sel[2] } or nil, notes = notes }
 end
 M.copy = copy
 

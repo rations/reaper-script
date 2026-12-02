@@ -43,6 +43,19 @@ local d0 = { a = T0, b = T0 + 0.05, c = T0 + 0.6, d = T0 + 1.6, level_db = -6, i
   sel = { word[1], word[2] } }
 commit(d0)
 
+-- note values: stored with the throw, and a 1/4 note is one beat at the tempo where it is (timing.lua)
+local Tm = require("timing")
+local fnd = Th.find(src, d1, env(), word[1], word[2])
+check(fnd ~= nil and fnd.notes == nil, "a throw without note choices loads without them")
+d0.notes = { tail_ms = "1/8", hold_ms = "ms" }
+Th.record(src, d1, env(), { d0 })
+fnd = Th.find(src, d1, env(), word[1], word[2])
+check(fnd ~= nil and fnd.notes and fnd.notes.tail_ms == "1/8" and fnd.notes.hold_ms == "ms",
+  "note choices are stored with the throw and loaded again")
+local bpm = select(3, reaper.TimeMap_GetTimeSigAtTime(0, T0))
+check(math.abs(Tm.length("1/4", 0, T0) - 60 / bpm) < 1e-6 and math.abs(Tm.length("1/8", 0, T0) - 30 / bpm) < 1e-6,
+  string.format("1/4 = one beat, 1/8 = half a beat at the local tempo (%.2f BPM)", bpm))
+
 -- load it as the throw editor does, then change it from the panel
 local d = Th.find(src, d1, env(), word[1], word[2])
 check(d ~= nil, "throw loaded for the word")

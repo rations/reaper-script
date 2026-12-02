@@ -177,7 +177,9 @@ local function do_apply(s, mode)
     if op == "pulse" then
       for _, th in ipairs(out) do
         recs[#recs + 1] = { a = th.t0, b = th.t0 + th.fade_in, c = th.t1, d = th.t1 + th.fade_out,
-          level_db = st.cfg.level_db, in_shape = th.in_shape, out_shape = th.out_shape, pts = {} }
+          level_db = st.cfg.level_db, in_shape = th.in_shape, out_shape = th.out_shape, pts = {},
+          notes = { end_ms = st.cfg.end_note, hold_ms = st.cfg.hold_note, fade_in_ms = st.cfg.fade_in_note,
+            tail_ms = st.cfg.fade_out_note } }
       end
     end
     Th.record(st.src, s.dest, S.peek_env(st.src, s.idx), recs)
@@ -545,6 +547,23 @@ end
 
 -- "This throw": the throw in the throw editor, as values. Changing one changes that throw (heard while dragging,
 -- written on release, one undo step each), exactly like dragging its handle in the editor.
+-- A note value as a length (ms) of this throw, at the tempo where that length is: the start counts back from the
+-- end of the word, hold forward from it, fade in from A, tail from C (as throw_for() does for new throws).
+local function note_ms(d, key, note)
+  local se = (d.sel and d.sel[2]) or d.c
+  if key == "end_ms" then return Tm.length(note, 0, se, true) * 1000 end
+  if key == "hold_ms" then return Tm.length(note, 0, se) * 1000 end
+  if key == "fade_in_ms" then return Tm.length(note, 0, d.a) * 1000 end
+  return Tm.length(note, 0, d.c) * 1000 -- tail_ms
+end
+
+-- The note value chosen for one of the throw's lengths, while the length still equals it; else "ms".
+local function throw_note(d, key, cur)
+  local n = d.notes and d.notes[key]
+  if n and n ~= "ms" and math.abs(note_ms(d, key, n) - cur) < 0.5 then return n end
+  return "ms"
+end
+
 local function draw_this_throw()
   local d = st.draft
   if not d then
@@ -572,12 +591,33 @@ local function draw_this_throw()
     lv > LV and "%.1f" or Wv.fmt_db(lv), ImGui.SliderFlags_AlwaysClamp)
   if rv then Dv.set(d, "level_db", v <= LV + 1e-6 and Dv.DB_MIN or v) end
   done_item("Level of this throw (bottom = -inf). Same as dragging the orange level line.")
+  -- each length: a note value that follows the project tempo where the throw is (or "ms"), and a slider.
+  -- The note shown is the one chosen for this throw while its length still equals it (a drag makes it "ms").
   local function ms(label, key, lo, hi, tip)
     local cur = vals[key]
+    local note = throw_note(d, key, cur)
+    ImGui.PushID(ctx, key)
+    ImGui.SetNextItemWidth(ctx, 62)
+    if ImGui.BeginCombo(ctx, "##note", note) then
+      for _, n in ipairs(Tm.NOTES) do
+        if ImGui.Selectable(ctx, n[1], n[1] == note) then
+          d.notes = d.notes or {}
+          d.notes[key] = n[1]
+          if n[1] ~= "ms" then Dv.set(d, key, note_ms(d, key, n[1])) end
+        end
+      end
+      ImGui.EndCombo(ctx)
+    end
+    if ImGui.IsItemHovered(ctx) then
+      ImGui.SetTooltip(ctx, "ms, or a note value that follows the project tempo here")
+    end
+    ImGui.SameLine(ctx)
     ImGui.SetNextItemWidth(ctx, 140)
-    local r, nv = ImGui.SliderDouble(ctx, label .. "##t", cur, math.min(lo, cur), math.max(hi, cur), "%.0f")
+    local r, nv = ImGui.SliderDouble(ctx, label .. "##t", cur, math.min(lo, cur), math.max(hi, cur),
+      note ~= "ms" and ("%.0f ms = " .. note) or "%.0f")
     if r then Dv.set(d, key, nv) end
     done_item(tip)
+    ImGui.PopID(ctx)
   end
   ms("Start (ms before word end)", "end_ms", 0, 1000,
     "Where the throw starts, counted back from the end of the word (or time selection). Same as handle A.")
@@ -594,7 +634,9 @@ local function draw_this_throw()
     st.cfg.end_ms = math.max(0, vals.end_ms)
     st.cfg.hold_ms = math.max(0, vals.hold_ms)
     st.cfg.fade_in_ms, st.cfg.fade_out_ms = vals.fade_in_ms, vals.tail_ms
-    st.cfg.end_note, st.cfg.hold_note, st.cfg.fade_in_note, st.cfg.fade_out_note = "ms", "ms", "ms", "ms"
+    st.cfg.end_note, st.cfg.hold_note = throw_note(d, "end_ms", vals.end_ms), throw_note(d, "hold_ms", vals.hold_ms)
+    st.cfg.fade_in_note = throw_note(d, "fade_in_ms", vals.fade_in_ms)
+    st.cfg.fade_out_note = throw_note(d, "tail_ms", vals.tail_ms)
     st.cfg.fade_in_shape, st.cfg.fade_out_shape = d.in_shape, d.out_shape
     for _, k in ipairs({ "level_db", "end_ms", "hold_ms", "fade_in_ms", "fade_out_ms", "end_note", "hold_note",
       "fade_in_note", "fade_out_note", "fade_in_shape", "fade_out_shape" }) do C.set(k, st.cfg[k]) end
@@ -765,7 +807,9 @@ local function reset_draft(new)
   else
     local th = throw_for(spans[1], st.draft_mode)
     st.draft = { a = th.t0, b = th.t0 + th.fade_in, c = th.t1, d = th.t1 + th.fade_out, level_db = st.cfg.level_db,
-      in_shape = st.cfg.fade_in_shape, out_shape = st.cfg.fade_out_shape, pts = {} }
+      in_shape = st.cfg.fade_in_shape, out_shape = st.cfg.fade_out_shape, pts = {},
+      notes = { end_ms = st.cfg.end_note, hold_ms = st.cfg.hold_note, fade_in_ms = st.cfg.fade_in_note,
+        tail_ms = st.cfg.fade_out_note } }
   end
   st.draft.sel = { spans[1].t0, spans[1].t1 }
   st.view_set = true
