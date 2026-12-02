@@ -1123,6 +1123,22 @@ local function draw_wave_panel()
   end
 end
 
+-- Cmd+Z / Cmd+Shift+Z (Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y on Windows and Linux) while this window has the keyboard:
+-- REAPER does not get keys typed into a ReaImGui window, so its Undo / Redo is called from here. Shortcut() only
+-- fires when this window is focused and no text field is being typed in (a text field keeps its own undo). Not in
+-- the middle of a drag: the change being dragged is written (one undo step) when it is let go.
+local function undo_keys()
+  if Wv.dragging or Wv.rdrag or st.panel_active then return end
+  local undo = ImGui.Shortcut(ctx, ImGui.Mod_Ctrl | ImGui.Key_Z)
+  local redo = ImGui.Shortcut(ctx, ImGui.Mod_Ctrl | ImGui.Mod_Shift | ImGui.Key_Z)
+    or ImGui.Shortcut(ctx, ImGui.Mod_Ctrl | ImGui.Key_Y)
+  if not (undo or redo) then return end
+  if Pv.active() then Pv.stop() end
+  if undo then reaper.Undo_DoUndo2(0) else reaper.Undo_DoRedo2(0) end
+  reaper.UpdateArrange()
+  st.undo_check = nil -- the throw editor shows the version in the envelope now, on the next frame
+end
+
 ---------------------------------------------------------------- main
 function M.init(imgui)
   ImGui = imgui
@@ -1161,6 +1177,7 @@ function M.frame()
   ImGui.SetNextWindowSize(ctx, 1000, 680, ImGui.Cond_FirstUseEver)
   local visible, open = ImGui.Begin(ctx, "VocalFX Throws", true)
   if visible then
+    undo_keys()
     draw_top()
     draw_settings()
     local avail_w = ImGui.GetContentRegionAvail(ctx)
