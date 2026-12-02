@@ -1,4 +1,4 @@
--- VocalFX: waveform editor. Shows the source track's audio around the target, word boundaries, the send
+-- Throw Editor: waveform editor. Shows the source track's audio around the target, word boundaries, the send
 -- envelope that is already on the chosen return, and a draft throw with handles:
 --
 --   level  ────────●━━━━━━━━━━━━━━━━━━━●╲

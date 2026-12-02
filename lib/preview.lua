@@ -1,4 +1,4 @@
--- VocalFX: live preview. The throw editor's draft is written into the send envelope while it is being shaped, so
+-- Throw Editor: live preview. The throw editor's draft is written into the send envelope while it is being shaped, so
 -- every change can be heard straight away (during playback or with "Play throw") before Apply.
 --
 -- The envelope's state chunk is saved when a preview starts and put back when it stops, so nothing stays behind

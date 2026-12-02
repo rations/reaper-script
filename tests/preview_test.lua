@@ -1,10 +1,10 @@
 -- Live preview (preview.lua): audible draft, exact restore, no undo points, steps aside after outside changes.
 -- Runs ONLY in a project whose file name contains "vocalfx test". Temporary tracks, deleted afterwards.
--- Output: Data/VocalFX/preview_test.txt
+-- Output: Data/ThrowEditor/preview_test.txt
 local dir = debug.getinfo(1, "S").source:match("^@?(.*[/\\])tests[/\\]") or ""
 package.path = dir .. "lib/?.lua;" .. package.path
 local S, Pv = require("sends"), require("preview")
-local out = io.open(reaper.GetResourcePath() .. "/Data/VocalFX/preview_test.txt", "w")
+local out = io.open(reaper.GetResourcePath() .. "/Data/ThrowEditor/preview_test.txt", "w")
 local fails = 0
 local function w(...) out:write(string.format(...), "\n") out:flush() end
 local function check(ok, what) if not ok then fails = fails + 1 end w("%s  %s", ok and "ok  " or "FAIL", what) end
@@ -22,7 +22,7 @@ local n = reaper.CountTracks(0)
 for k = 0, 2 do reaper.InsertTrackAtIndex(n + k, false) end
 local src, d1, d2 = reaper.GetTrack(0, n), reaper.GetTrack(0, n + 1), reaper.GetTrack(0, n + 2)
 local i1, i2 = reaper.CreateTrackSend(src, d1), reaper.CreateTrackSend(src, d2)
-reaper.Undo_EndBlock("VocalFX: preview test setup (temporary tracks)", -1)
+reaper.Undo_EndBlock("Throw Editor: preview test setup (temporary tracks)", -1)
 local T0 = reaper.GetProjectLength(0) + 60
 local ramp = 0.0005
 
@@ -69,7 +69,7 @@ check(not Pv.active(), "preview stepped aside")
 
 reaper.Undo_BeginBlock()
 for _, tr in ipairs({ d2, d1, src }) do reaper.DeleteTrack(tr) end
-reaper.Undo_EndBlock("VocalFX: preview test (temporary tracks removed)", -1)
+reaper.Undo_EndBlock("Throw Editor: preview test (temporary tracks removed)", -1)
 reaper.UpdateArrange()
 w("%s", fails == 0 and "ALL OK" or (fails .. " FAILED"))
 w("done")

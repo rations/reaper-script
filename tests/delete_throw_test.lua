@@ -1,11 +1,11 @@
 -- Deleting a throw (word menu > Remove throw, or right-click > Delete throw in the throw editor) clears its whole
 -- span as it is in the envelope, also when it was stretched past the default length; it is then no longer found
 -- for its word, a neighbouring throw is untouched, and Undo brings it back. Runs ONLY in a project whose file name
--- contains "vocalfx test"; temporary tracks, deleted afterwards. Output: Data/VocalFX/delete_throw_test.txt
+-- contains "vocalfx test"; temporary tracks, deleted afterwards. Output: Data/ThrowEditor/delete_throw_test.txt
 local dir = debug.getinfo(1, "S").source:match("^@?(.*[/\\])tests[/\\]") or ""
 package.path = dir .. "lib/?.lua;" .. package.path
 local S, Th = require("sends"), require("throws")
-local out = io.open(reaper.GetResourcePath() .. "/Data/VocalFX/delete_throw_test.txt", "w")
+local out = io.open(reaper.GetResourcePath() .. "/Data/ThrowEditor/delete_throw_test.txt", "w")
 local fails = 0
 local function w(...) out:write(string.format(...), "\n") out:flush() end
 local function check(ok, what) if not ok then fails = fails + 1 end w("%s  %s", ok and "ok  " or "FAIL", what) end
@@ -17,7 +17,7 @@ local n = reaper.CountTracks(0)
 reaper.InsertTrackAtIndex(n, false) reaper.InsertTrackAtIndex(n + 1, false)
 local src, d1 = reaper.GetTrack(0, n), reaper.GetTrack(0, n + 1)
 local i1 = reaper.CreateTrackSend(src, d1)
-reaper.Undo_EndBlock("VocalFX: delete test setup (temporary tracks)", -1)
+reaper.Undo_EndBlock("Throw Editor: delete test setup (temporary tracks)", -1)
 local T0 = reaper.GetProjectLength(0) + 60
 local ramp = 0.0005
 local function env() return S.peek_env(src, i1) end
@@ -68,7 +68,7 @@ check(Th.find(src, d1, env(), T0, T0 + 0.6) ~= nil, "Delete throw: A untouched")
 
 reaper.Undo_BeginBlock()
 reaper.DeleteTrack(d1) reaper.DeleteTrack(src)
-reaper.Undo_EndBlock("VocalFX: delete test (temporary tracks removed)", -1)
+reaper.Undo_EndBlock("Throw Editor: delete test (temporary tracks removed)", -1)
 reaper.UpdateArrange()
 w("%s", fails == 0 and "ALL OK" or (fails .. " FAILED"))
 w("done")

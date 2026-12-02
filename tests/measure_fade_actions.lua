@@ -1,7 +1,7 @@
 -- Which (C_FADE*SHAPE, D_FADE*DIR) REAPER's own "fade shape" actions set, and the gain curve of each.
 -- Runs ONLY in a project whose file name contains "vocalfx test". Uses a temporary track (removed afterwards) and
--- restores the item selection. Output: Data/VocalFX/fade_actions.txt
-local res = reaper.GetResourcePath() .. "/Data/VocalFX/"
+-- restores the item selection. Output: Data/ThrowEditor/fade_actions.txt
+local res = reaper.GetResourcePath() .. "/Data/ThrowEditor/"
 local out = io.open(res .. "fade_actions.txt", "w")
 local function w(...) out:write(string.format(...), "\n") out:flush() end
 local _, projfn = reaper.EnumProjects(-1)
@@ -113,7 +113,7 @@ reaper.DeleteTrack(tr)
 reaper.SelectAllMediaItems(0, false)
 for _, it in ipairs(saved) do reaper.SetMediaItemSelected(it, true) end
 reaper.PreventUIRefresh(-1)
-reaper.Undo_EndBlock("VocalFX: measure fade-shape actions (temporary track, removed)", -1)
+reaper.Undo_EndBlock("Throw Editor: measure fade-shape actions (temporary track, removed)", -1)
 reaper.UpdateArrange()
 os.remove(wav)
 w("done")

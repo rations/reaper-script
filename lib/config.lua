@@ -1,14 +1,14 @@
--- VocalFX: per-machine settings (stored with SetExtState, so each computer keeps its own paths).
+-- Throw Editor: per-machine settings (stored with SetExtState, so each computer keeps its own paths).
 
 local P = require("platform")
 
 local M = {}
-local SECTION = "VocalFX"
+local SECTION = "VocalFX" -- storage name (kept from the script's first name, so saved settings load)
 
 -- Default values. Times are in milliseconds, level in dB.
 M.defaults = {
-  whisper_path = P.join(reaper.GetResourcePath(), "Data", "VocalFX", "whisper-cli" .. P.exe_suffix),
-  model_path = P.join(reaper.GetResourcePath(), "Data", "VocalFX", "ggml-large-v3-turbo.bin"),
+  whisper_path = P.join(reaper.GetResourcePath(), "Data", "ThrowEditor", "whisper-cli" .. P.exe_suffix),
+  model_path = P.join(reaper.GetResourcePath(), "Data", "ThrowEditor", "ggml-large-v3-turbo.bin"),
   language = "en",     -- whisper -l value; "auto" lets whisper detect it
   threads = P.default_threads(),
   hold_ms = 0,         -- keep the send open this long after the word ends

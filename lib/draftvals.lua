@@ -1,4 +1,4 @@
--- VocalFX: the throw editor's draft as the values shown on the right ("This throw"), and back.
+-- Throw Editor: the throw editor's draft as the values shown on the right ("This throw"), and back.
 -- Pure Lua (no REAPER / ImGui calls), so it can be tested on its own (tests/unit_draftvals_follow.lua).
 --
 -- Draft d = { a, b, c, d (seconds), level_db, in_shape, out_shape, sel = {t0, t1} (the words / time selection the

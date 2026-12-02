@@ -1,4 +1,4 @@
--- VocalFX: remember every throw written to a send envelope, so it can be loaded back into the throw editor.
+-- Throw Editor: remember every throw written to a send envelope, so it can be loaded back into the throw editor.
 --
 -- Stored in the project (SetProjExtState), one JSON list per source track + return track (by GUID, so it survives
 -- reordering tracks and sends), oldest first:
@@ -14,7 +14,7 @@
 local json = require("json")
 
 local M = {}
-local EXT = "VocalFX"
+local EXT = "VocalFX" -- storage name in projects (kept from the script's first name, so saved data loads)
 local FP_N = 24
 local MAX = 80          -- records kept per source + return
 local TOL = 1e-4        -- gain tolerance: 1e-4 absolute (-80 dB) + 1e-4 relative
@@ -141,9 +141,9 @@ function M.list(src, dest, env, v0, v1)
   return out
 end
 
--- Every span A..D that VocalFX has written on this source + return (all recorded versions, merged where they touch
+-- Every span A..D that Throw Editor has written on this source + return (all recorded versions, merged where they touch
 -- or overlap), in time order: what "Undo all" clears. Includes versions no longer in the envelope as they were
--- written (e.g. one whose tail a later throw wrote over), so nothing VocalFX wrote is left behind.
+-- written (e.g. one whose tail a later throw wrote over), so nothing Throw Editor wrote is left behind.
 function M.spans(src, dest)
   if not src or not dest then return {} end
   local all = {}

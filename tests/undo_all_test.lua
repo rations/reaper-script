@@ -1,12 +1,12 @@
--- "Undo all" (ui.lua undo_all: Th.spans + S.remove_many): every throw VocalFX wrote on the source track's returns
+-- "Undo all" (ui.lua undo_all: Th.spans + S.remove_many): every throw Throw Editor wrote on the source track's returns
 -- is cleared in one undo step, including a throw whose tail a later throw wrote over and the earlier versions of an
--- edited throw; envelope points outside VocalFX's throws stay; one Undo brings everything back.
+-- edited throw; envelope points outside Throw Editor's throws stay; one Undo brings everything back.
 -- Runs ONLY in a project whose file name contains "vocalfx test"; temporary tracks, deleted afterwards.
--- Output: Data/VocalFX/undo_all_test.txt
+-- Output: Data/ThrowEditor/undo_all_test.txt
 local dir = debug.getinfo(1, "S").source:match("^@?(.*[/\\])tests[/\\]") or ""
 package.path = dir .. "lib/?.lua;" .. package.path
 local S, Th = require("sends"), require("throws")
-local out = io.open(reaper.GetResourcePath() .. "/Data/VocalFX/undo_all_test.txt", "w")
+local out = io.open(reaper.GetResourcePath() .. "/Data/ThrowEditor/undo_all_test.txt", "w")
 local fails = 0
 local function w(...) out:write(string.format(...), "\n") out:flush() end
 local function check(ok, what) if not ok then fails = fails + 1 end w("%s  %s", ok and "ok  " or "FAIL", what) end
@@ -18,7 +18,7 @@ local n = reaper.CountTracks(0)
 for k = 0, 2 do reaper.InsertTrackAtIndex(n + k, false) end
 local src, r1, r2 = reaper.GetTrack(0, n), reaper.GetTrack(0, n + 1), reaper.GetTrack(0, n + 2)
 local i1, i2 = reaper.CreateTrackSend(src, r1), reaper.CreateTrackSend(src, r2)
-reaper.Undo_EndBlock("VocalFX: undo all test setup (temporary tracks)", -1)
+reaper.Undo_EndBlock("Throw Editor: undo all test setup (temporary tracks)", -1)
 local T0 = reaper.GetProjectLength(0) + 60
 local ramp = 0.0005
 local function env(i) return S.peek_env(src, i) end
@@ -41,7 +41,7 @@ local A, B, C = throw(T0, 3), throw(T0 + 2), throw(T0 + 6)
 write(i1, r1, A) write(i1, r1, B) write(i1, r1, C)
 local C2 = Th.copy(C) C2.d = C.d + 1
 write(i1, r1, C2, { C.a, C.d })
--- return 2: one throw, and a point drawn by hand far away from it (not VocalFX's)
+-- return 2: one throw, and a point drawn by hand far away from it (not Throw Editor's)
 local D = throw(T0 + 10)
 write(i2, r2, D)
 local e2 = env(i2)
@@ -79,7 +79,7 @@ w("(project state changes during Undo all: %d)", reaper.GetProjectStateChangeCou
 
 reaper.Undo_BeginBlock()
 reaper.DeleteTrack(r2) reaper.DeleteTrack(r1) reaper.DeleteTrack(src)
-reaper.Undo_EndBlock("VocalFX: undo all test (temporary tracks removed)", -1)
+reaper.Undo_EndBlock("Throw Editor: undo all test (temporary tracks removed)", -1)
 reaper.UpdateArrange()
 w("%s", fails == 0 and "ALL OK" or (fails .. " FAILED"))
 w("done")

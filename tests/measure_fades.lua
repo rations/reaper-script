@@ -2,8 +2,8 @@
 -- Runs ONLY in a project whose file name contains "vocalfx test". It adds a temporary track at the end, far after
 -- the song, with one 3 s constant-level item per shape (fade in 0-1 s, flat 1-2 s, fade out 2-3 s), reads the
 -- track's audio back with a track AudioAccessor, then deletes the track.
--- Output: Data/VocalFX/fade_shapes.txt  (gain = sample / constant level, 101 points per fade, plus user-item info)
-local res = reaper.GetResourcePath() .. "/Data/VocalFX/"
+-- Output: Data/ThrowEditor/fade_shapes.txt  (gain = sample / constant level, 101 points per fade, plus user-item info)
+local res = reaper.GetResourcePath() .. "/Data/ThrowEditor/"
 local out = io.open(res .. "fade_shapes.txt", "w")
 local function w(...) out:write(string.format(...), "\n") out:flush() end
 local _, projfn = reaper.EnumProjects(-1)
@@ -91,7 +91,7 @@ end
 reaper.DestroyAudioAccessor(acc)
 reaper.DeleteTrack(tr)
 reaper.PreventUIRefresh(-1)
-reaper.Undo_EndBlock("VocalFX: measure fade shapes (temporary track, removed)", -1)
+reaper.Undo_EndBlock("Throw Editor: measure fade shapes (temporary track, removed)", -1)
 reaper.UpdateArrange()
 os.remove(wav)
 w("done")

@@ -1,4 +1,4 @@
--- VocalFX: export a take's audio to a 16 kHz mono 16-bit WAV (what whisper.cpp expects), in pure Lua.
+-- Throw Editor: export a take's audio to a 16 kHz mono 16-bit WAV (what whisper.cpp expects), in pure Lua.
 -- Also measures a 10 ms RMS loudness curve in the same pass (used to refine word start/end times).
 --
 -- Verified: a take AudioAccessor works in ITEM time (start 0, end = item length), so

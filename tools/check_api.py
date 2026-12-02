@@ -4,13 +4,13 @@
 For each REAPER function: is it in the macOS doc (7.61), the Linux doc (7.59) and the online doc (7.86)?
 For each ImGui name: is it in the ReaImGui 0.10.0.5 doc, and since which ReaImGui version?
 Exit code 1 if anything is missing from the Mac doc or the ReaImGui doc.
-Usage: python3 -I tools/check_api.py [files...]   (default: VocalFX.lua lib/*.lua)"""
+Usage: python3 -I tools/check_api.py [files...]   (default: ThrowEditor.lua lib/*.lua)"""
 import glob, html, os, re, sys
 
-# Reference docs folder: $VOCALFX_REF, else reference/ in the repo (not committed; e.g. a link to wherever the
+# Reference docs folder: $THROWEDITOR_REF, else reference/ in the repo (not committed; e.g. a link to wherever the
 # docs are kept). It holds reascript/reascripthelp-*.html (REAPER: Help > ReaScript documentation, saved per
 # REAPER version) and reaimgui/release/reaper_imgui_doc.html (ReaImGui: its "ReaImGui documentation" action).
-REF = os.environ.get("VOCALFX_REF") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "reference")
+REF = os.environ.get("THROWEDITOR_REF") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "reference")
 DOCS = {
     "mac7.61": REF + "/reascript/reascripthelp-7.61-mac.html",
     "linux7.59": REF + "/reascript/reascripthelp-7.59-linux.html",
@@ -24,7 +24,7 @@ BUILTINS = {"defer", "runloop", "atexit", "set_action_options", "get_action_cont
 LIB_OK = {"ImGui_GetBuiltinPath"}
 
 here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-files = sys.argv[1:] or [os.path.join(here, "VocalFX.lua")] + sorted(glob.glob(os.path.join(here, "lib", "*.lua")))
+files = sys.argv[1:] or [os.path.join(here, "ThrowEditor.lua")] + sorted(glob.glob(os.path.join(here, "lib", "*.lua")))
 files = [f for f in files if not f.endswith("json.lua")]
 
 def names_in(path):

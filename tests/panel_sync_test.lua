@@ -1,11 +1,11 @@
 -- "This throw" panel values change the loaded throw (draftvals.set), which is written like the throw editor's
 -- commit(): the envelope has the new values, the edited throw is found again, Undo brings back the old one and the
 -- defaults (ExtState) are untouched. Runs ONLY in a project whose file name contains "vocalfx test"; temporary
--- tracks, deleted afterwards. Output: Data/VocalFX/panel_sync_test.txt
+-- tracks, deleted afterwards. Output: Data/ThrowEditor/panel_sync_test.txt
 local dir = debug.getinfo(1, "S").source:match("^@?(.*[/\\])tests[/\\]") or ""
 package.path = dir .. "lib/?.lua;" .. package.path
 local S, Th, Dv, C = require("sends"), require("throws"), require("draftvals"), require("config")
-local out = io.open(reaper.GetResourcePath() .. "/Data/VocalFX/panel_sync_test.txt", "w")
+local out = io.open(reaper.GetResourcePath() .. "/Data/ThrowEditor/panel_sync_test.txt", "w")
 local fails = 0
 local function w(...) out:write(string.format(...), "\n") out:flush() end
 local function check(ok, what) if not ok then fails = fails + 1 end w("%s  %s", ok and "ok  " or "FAIL", what) end
@@ -20,7 +20,7 @@ local n = reaper.CountTracks(0)
 reaper.InsertTrackAtIndex(n, false) reaper.InsertTrackAtIndex(n + 1, false)
 local src, d1 = reaper.GetTrack(0, n), reaper.GetTrack(0, n + 1)
 local i1 = reaper.CreateTrackSend(src, d1)
-reaper.Undo_EndBlock("VocalFX: panel sync test setup (temporary tracks)", -1)
+reaper.Undo_EndBlock("Throw Editor: panel sync test setup (temporary tracks)", -1)
 local T0 = reaper.GetProjectLength(0) + 60
 local ramp = 0.0005
 local function env() return S.peek_env(src, i1) end
@@ -89,7 +89,7 @@ check(same, "defaults for new throws untouched")
 
 reaper.Undo_BeginBlock()
 reaper.DeleteTrack(d1) reaper.DeleteTrack(src)
-reaper.Undo_EndBlock("VocalFX: panel sync test (temporary tracks removed)", -1)
+reaper.Undo_EndBlock("Throw Editor: panel sync test (temporary tracks removed)", -1)
 reaper.UpdateArrange()
 w("%s", fails == 0 and "ALL OK" or (fails .. " FAILED"))
 w("done")

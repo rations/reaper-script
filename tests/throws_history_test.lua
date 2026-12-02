@@ -1,10 +1,10 @@
 -- Several throws per return stay findable (also after a live preview restores the envelope from its chunk, which
 -- rounds values), and after Undo the earlier version is found again. Runs ONLY in a project whose file name
--- contains "vocalfx test"; temporary tracks, deleted afterwards. Output: Data/VocalFX/throws_history_test.txt
+-- contains "vocalfx test"; temporary tracks, deleted afterwards. Output: Data/ThrowEditor/throws_history_test.txt
 local dir = debug.getinfo(1, "S").source:match("^@?(.*[/\\])tests[/\\]") or ""
 package.path = dir .. "lib/?.lua;" .. package.path
 local S, Th, Pv = require("sends"), require("throws"), require("preview")
-local out = io.open(reaper.GetResourcePath() .. "/Data/VocalFX/throws_history_test.txt", "w")
+local out = io.open(reaper.GetResourcePath() .. "/Data/ThrowEditor/throws_history_test.txt", "w")
 local fails = 0
 local function w(...) out:write(string.format(...), "\n") out:flush() end
 local function check(ok, what) if not ok then fails = fails + 1 end w("%s  %s", ok and "ok  " or "FAIL", what) end
@@ -16,7 +16,7 @@ local n = reaper.CountTracks(0)
 reaper.InsertTrackAtIndex(n, false) reaper.InsertTrackAtIndex(n + 1, false)
 local src, d1 = reaper.GetTrack(0, n), reaper.GetTrack(0, n + 1)
 local i1 = reaper.CreateTrackSend(src, d1)
-reaper.Undo_EndBlock("VocalFX: history test setup (temporary tracks)", -1)
+reaper.Undo_EndBlock("Throw Editor: history test setup (temporary tracks)", -1)
 local T0 = reaper.GetProjectLength(0) + 60
 local ramp = 0.0005
 
@@ -71,7 +71,7 @@ check(#some == 1 and math.abs(some[1].a - T0 - 5) < 1e-9, "list: only the throws
 
 reaper.Undo_BeginBlock()
 reaper.DeleteTrack(d1) reaper.DeleteTrack(src)
-reaper.Undo_EndBlock("VocalFX: history test (temporary tracks removed)", -1)
+reaper.Undo_EndBlock("Throw Editor: history test (temporary tracks removed)", -1)
 reaper.UpdateArrange()
 w("%s", fails == 0 and "ALL OK" or (fails .. " FAILED"))
 w("done")

@@ -1,4 +1,4 @@
--- VocalFX: OS-specific helpers (paths, quoting, background processes).
+-- Throw Editor: OS-specific helpers (paths, quoting, background processes).
 -- Everything OS-dependent lives here so the rest of the script is identical on Linux, macOS and Windows.
 
 local M = {}
@@ -73,7 +73,7 @@ end
 
 -- Folder for temporary job files (WAV export, whisper output). Per machine, inside REAPER's resource path.
 function M.work_dir()
-  local dir = M.join(reaper.GetResourcePath(), "Data", "VocalFX", "work")
+  local dir = M.join(reaper.GetResourcePath(), "Data", "ThrowEditor", "work")
   M.mkdir(dir)
   return dir
 end

@@ -1,4 +1,4 @@
--- VocalFX: lengths as note values that follow the project's tempo map (handles tempo changes).
+-- Throw Editor: lengths as note values that follow the project's tempo map (handles tempo changes).
 
 local M = {}
 

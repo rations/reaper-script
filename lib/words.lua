@@ -1,10 +1,10 @@
--- VocalFX: the word list of a track (text + project-time start/end), its cache in the project,
+-- Throw Editor: the word list of a track (text + project-time start/end), its cache in the project,
 -- loudness-based refinement of word boundaries, and MIDI note/lyric segments.
 
 local json = require("json")
 
 local M = {}
-local EXT = "VocalFX"
+local EXT = "VocalFX" -- storage name in projects (kept from the script's first name, so saved data loads)
 local MIN_LEN = 0.030 -- seconds; no word is shorter than this
 
 -- Word: { text=string, t0=number, t1=number, r0=number, r1=number }  (r0/r1 = raw whisper times, for "reset")

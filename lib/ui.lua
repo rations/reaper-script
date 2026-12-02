@@ -1,4 +1,4 @@
--- VocalFX: the window. Left: words of the source track, and the throw editor below them. Right: the throw's
+-- Throw Editor: the window. Left: words of the source track, and the throw editor below them. Right: the throw's
 -- settings and the track's FX returns.
 
 local C = require("config")
@@ -203,9 +203,9 @@ local function do_remove(s)
     if rec then t0, t1 = math.min(t0, rec.a), math.max(t1, rec.d) end
     out[#out + 1] = { t0 = t0, t1 = t1 }
   end
-  local desc = string.format("VocalFX: Remove → %s (%d %s)", s.label, #out, #out == 1 and "span" or "spans")
+  local desc = string.format("Throw Editor: Remove → %s (%d %s)", s.label, #out, #out == 1 and "span" or "spans")
   if S.apply(st.src, s.idx, s.label, out, "remove", S.db_to_gain(st.cfg.level_db), ramp, desc) then
-    st.msg = desc:gsub("^VocalFX: ", "") .. " — on " .. kind
+    st.msg = desc:gsub("^Throw Editor: ", "") .. " — on " .. kind
     Th.record(st.src, s.dest, S.peek_env(st.src, s.idx), {}) -- (records no longer in the envelope are not found)
     st.draft_sig, st.draft_tsig = nil, nil -- the throw editor reloads: no throw there now
     st.keep_view = true
@@ -215,7 +215,7 @@ local function do_remove(s)
   refresh(true)
 end
 
--- "Undo all": back to a clean slate on this source track. Every throw VocalFX wrote on its returns is cleared
+-- "Undo all": back to a clean slate on this source track. Every throw Throw Editor wrote on its returns is cleared
 -- (the sends are closed again, as before the first throw), as one undo step, after a confirmation.
 -- The word list and other tracks are not touched; the throw records stay, so Cmd+Z brings the throws back into
 -- the throw editor too.
@@ -234,8 +234,8 @@ local function undo_all()
   local name = S.track_label(st.src)
   if reaper.ShowMessageBox(string.format("Remove every throw on %s's returns (%d %s)?\n\n" ..
       "Your lyric edits stay. Cmd+Z (Edit > Undo) brings the throws back.", name, #jobs,
-      #jobs == 1 and "return" or "returns"), "VocalFX: Undo all", 4) ~= 6 then return end
-  S.remove_many(st.src, jobs, st.cfg.ramp_ms / 1000, "VocalFX: Undo all (" .. name .. ")")
+      #jobs == 1 and "return" or "returns"), "Throw Editor: Undo all", 4) ~= 6 then return end
+  S.remove_many(st.src, jobs, st.cfg.ramp_ms / 1000, "Throw Editor: Undo all (" .. name .. ")")
   st.msg = string.format("Undo all: every throw on %s's returns removed (Cmd+Z brings them back)", name)
   st.draft_sig, st.draft_tsig = nil, nil -- the throw editor reloads (no throws now)
   st.keep_view = true
@@ -278,7 +278,7 @@ local function draw_top()
   ImGui.SameLine(ctx)
   ImGui.BeginDisabled(ctx, st.src == nil or (st.job ~= nil and not st.job.done))
   if ImGui.Button(ctx, (#st.words > 0) and "Re-transcribe" or "Transcribe") then
-    if #st.words == 0 or reaper.ShowMessageBox("Replace the current word list (including your edits)?", "VocalFX", 4) == 6 then
+    if #st.words == 0 or reaper.ShowMessageBox("Replace the current word list (including your edits)?", "Throw Editor", 4) == 6 then
       st.job = T.start(st.src)
       st.msg = st.job.status
     end
@@ -831,7 +831,7 @@ local function draw_returns()
       if ImGui.IsItemHovered(ctx) then
         ImGui.SetTooltip(ctx, soloed and "Soloed: only this return is heard (with the dry track). Click to undo." or
           "Hear only this return (with the dry track): mutes this track's other sends\n" ..
-          "until you click again or close VocalFX.")
+          "until you click again or close the Throw Editor.")
       end
       ImGui.SameLine(ctx)
       ImGui.BeginDisabled(ctx, #spans == 0)
@@ -918,7 +918,7 @@ end
 -- Write the draft into the send envelope (one undo step), replacing the version written before, and remember it.
 local function commit(d, s)
   Pv.stop()
-  local desc = string.format("VocalFX: throw → %s", s.label)
+  local desc = string.format("Throw Editor: throw → %s", s.label)
   local ok = S.apply(st.src, s.idx, s.label, { { t0 = d.a, t1 = d.c, fade_in = d.b - d.a, fade_out = d.d - d.c,
     in_shape = d.in_shape, out_shape = d.out_shape, pts = d.pts,
     clear = d.applied and { d.applied.a, d.applied.d } or nil } }, "pulse",
@@ -926,7 +926,7 @@ local function commit(d, s)
   if ok then
     Th.record(st.src, s.dest, S.peek_env(st.src, s.idx), { d })
     d.loaded, d.applied = true, { a = d.a, d = d.d }
-    st.msg = desc:gsub("^VocalFX: ", "") .. " (written)"
+    st.msg = desc:gsub("^Throw Editor: ", "") .. " (written)"
   else
     st.msg = "Could not get the send's volume envelope."
   end
@@ -939,9 +939,9 @@ local function delete_throw(r, s)
   Pv.stop()
   local a, d = r.a, r.d
   if r.applied then a, d = r.applied.a, r.applied.d end -- the version in the envelope
-  local desc = string.format("VocalFX: delete throw → %s", s.label)
+  local desc = string.format("Throw Editor: delete throw → %s", s.label)
   if S.apply(st.src, s.idx, s.label, { { t0 = a, t1 = d } }, "remove", 1, st.cfg.ramp_ms / 1000, desc) then
-    st.msg = desc:gsub("^VocalFX: ", "")
+    st.msg = desc:gsub("^Throw Editor: ", "")
   else
     st.msg = "Could not get the send's volume envelope."
   end
@@ -1086,7 +1086,7 @@ local function draw_wave_panel()
   local env = s and S.peek_env(st.src, s.idx) or nil
   local top_db, unknown_range = env_top_db()
   if unknown_range then
-    ImGui.TextDisabled(ctx, string.format("(REAPER's Volume envelope range setting %s is not known to VocalFX yet: " ..
+    ImGui.TextDisabled(ctx, string.format("(REAPER's Volume envelope range setting %s is not known to Throw Editor yet: " ..
       "drawing up to +6 dB)", unknown_range))
   end
   -- the send envelope's scaling (read only; the envelope is not activated here)
@@ -1258,7 +1258,7 @@ end
 ---------------------------------------------------------------- main
 function M.init(imgui)
   ImGui = imgui
-  ctx = ImGui.CreateContext("VocalFX")
+  ctx = ImGui.CreateContext("Throw Editor")
   load_cfg()
   if reaper.CountSelectedTracks(0) > 0 then set_source(reaper.GetSelectedTrack(0, 0)) end
 end
@@ -1291,7 +1291,7 @@ function M.frame()
   end
 
   ImGui.SetNextWindowSize(ctx, 1000, 680, ImGui.Cond_FirstUseEver)
-  local visible, open = ImGui.Begin(ctx, "VocalFX Throws", true)
+  local visible, open = ImGui.Begin(ctx, "Throw Editor", true)
   if visible then
     undo_keys()
     draw_top()

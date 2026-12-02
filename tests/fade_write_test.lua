@@ -1,10 +1,10 @@
 -- Check that shaped throws written by sends.write_pulse follow the fade formulas (fades.lua) once REAPER
 -- interpolates the envelope, and that the envelope lane shows the shape pictures' curves (shapes in the lane's scale). Runs ONLY in a project whose file name contains "vocalfx test". Uses two temporary
--- tracks with a send between them (deleted afterwards, one undo step). Output: Data/VocalFX/fade_write_test.txt
+-- tracks with a send between them (deleted afterwards, one undo step). Output: Data/ThrowEditor/fade_write_test.txt
 local dir = debug.getinfo(1, "S").source:match("^@?(.*[/\\])tests[/\\]") or ""
 package.path = dir .. "lib/?.lua;" .. package.path
 local S, Fd = require("sends"), require("fades")
-local out = io.open(reaper.GetResourcePath() .. "/Data/VocalFX/fade_write_test.txt", "w")
+local out = io.open(reaper.GetResourcePath() .. "/Data/ThrowEditor/fade_write_test.txt", "w")
 local function w(...) out:write(string.format(...), "\n") out:flush() end
 local _, projfn = reaper.EnumProjects(-1)
 if not projfn:find("vocalfx test", 1, true) then w("ABORT: not a test project: %s", projfn) out:close() return end
@@ -99,7 +99,7 @@ w("points written in total: %d", reaper.CountEnvelopePoints(env))
 reaper.DeleteTrack(dest)
 reaper.DeleteTrack(src)
 reaper.PreventUIRefresh(-1)
-reaper.Undo_EndBlock("VocalFX: fade write test (temporary tracks, removed)", -1)
+reaper.Undo_EndBlock("Throw Editor: fade write test (temporary tracks, removed)", -1)
 reaper.UpdateArrange()
 w("%s", fails == 0 and "ALL OK" or (fails .. " FAILED"))
 w("done")

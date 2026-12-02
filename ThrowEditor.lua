@@ -1,18 +1,18 @@
--- @description VocalFX Throws: send-effect throws on words (words, phrases or time ranges)
+-- @description Throw Editor: send-effect throws on words (words, phrases or time ranges)
 -- @version 0.1.0
--- @author VocalFX
+-- @author Throw Editor
 -- @about
 --   Lyrics of the source track (transcribed with whisper.cpp, cached in the project) on the left,
 --   the track's FX returns on the right. Select words and shape the throw in the throw editor below them: it
 --   is written on the send's volume envelope as you edit it; Remove clears it. Works on audio (transcription), MIDI (notes/lyrics)
 --   and any track via REAPER's time selection.
 --   Requires REAPER 5.95+ and ReaImGui 0.10+ (ReaPack: ReaTeam Extensions). whisper-cli and a ggml model
---   go in <REAPER resource path>/Data/VocalFX/ (or locate them in Settings).
+--   go in <REAPER resource path>/Data/ThrowEditor/ (or locate them in Settings).
 -- @provides
 --   [nomain] lib/*.lua
 --   [nomain] lib/json.LICENSE
 
-local SCRIPT_NAME = "VocalFX Throws"
+local SCRIPT_NAME = "Throw Editor"
 local MIN_REAPER = 5.95
 
 local function fail(msg)
@@ -53,10 +53,10 @@ reaper.atexit(function() UI.shutdown() end)
 local function loop()
   local ok2, open = pcall(UI.frame)
   if not ok2 then
-    local msg = "VocalFX error: " .. tostring(open) .. "\n"
+    local msg = "Throw Editor error: " .. tostring(open) .. "\n"
     reaper.ShowConsoleMsg(msg)
     -- also keep it in a file (useful when testing remotely)
-    local f = io.open(reaper.GetResourcePath() .. "/Data/VocalFX/vocalfx-error.log", "a")
+    local f = io.open(reaper.GetResourcePath() .. "/Data/ThrowEditor/error.log", "a")
     if f then f:write(os.date("%Y-%m-%d %H:%M:%S "), msg) f:close() end
     return
   end

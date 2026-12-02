@@ -1,10 +1,10 @@
 -- Re-editing applied throws (throws.lua + sends.apply clear) and solo of one return (sends.solo_send / unsolo).
 -- Runs ONLY in a project whose file name contains "vocalfx test". Temporary tracks, deleted afterwards (one undo
--- step). Output: Data/VocalFX/rethrow_solo_test.txt
+-- step). Output: Data/ThrowEditor/rethrow_solo_test.txt
 local dir = debug.getinfo(1, "S").source:match("^@?(.*[/\\])tests[/\\]") or ""
 package.path = dir .. "lib/?.lua;" .. package.path
 local S, Th = require("sends"), require("throws")
-local out = io.open(reaper.GetResourcePath() .. "/Data/VocalFX/rethrow_solo_test.txt", "w")
+local out = io.open(reaper.GetResourcePath() .. "/Data/ThrowEditor/rethrow_solo_test.txt", "w")
 local fails = 0
 local function w(...) out:write(string.format(...), "\n") out:flush() end
 local function check(ok, what) if not ok then fails = fails + 1 end w("%s  %s", ok and "ok  " or "FAIL", what) end
@@ -72,7 +72,7 @@ check(m(i1) == 0 and m(i2) == 1 and m(i3) == 1, "unsolo restores that mute too")
 
 for _, tr in ipairs({ d3, d2, d1, src }) do reaper.DeleteTrack(tr) end
 reaper.PreventUIRefresh(-1)
-reaper.Undo_EndBlock("VocalFX: re-edit/solo test (temporary tracks, removed)", -1)
+reaper.Undo_EndBlock("Throw Editor: re-edit/solo test (temporary tracks, removed)", -1)
 reaper.UpdateArrange()
 w("%s", fails == 0 and "ALL OK" or (fails .. " FAILED"))
 w("done")

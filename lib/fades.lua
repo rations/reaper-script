@@ -1,4 +1,4 @@
--- VocalFX: REAPER's 7 item fade shapes, for throw fade-ins and tails.
+-- Throw Editor: REAPER's 7 item fade shapes, for throw fade-ins and tails.
 --
 -- Measured on REAPER 7.61 (tests/measure_fades.lua, tests/measure_fade_actions.lua): a constant-level item was given
 -- each shape via REAPER's own actions "Item: Set fade-in/out shape to type 1..7" (41514-41519, 41836 /
@@ -27,7 +27,7 @@ local G = {
   end,
 }
 
--- Shape 0 is VocalFX's own "natural" tail (fade-out only): falls evenly in dB, -40 dB over 4 linear segments, then
+-- Shape 0 is Throw Editor's own "natural" tail (fade-out only): falls evenly in dB, -40 dB over 4 linear segments, then
 -- closes. It is what the tail did before the REAPER shapes were added, and stays the default tail.
 M.NATURAL = 0
 M.TAIL_DB, M.TAIL_STEPS = 40, 4
@@ -42,7 +42,7 @@ M.IN_NAMES = {
   "Type 7: steep S-curve",
 }
 M.OUT_NAMES = {
-  [0] = "Natural: falls evenly in dB (VocalFX)",
+  [0] = "Natural: falls evenly in dB (Throw Editor)",
   "Type 1: linear",
   "Type 2: holds, then drops faster",
   "Type 3: drops fast, then eases out",

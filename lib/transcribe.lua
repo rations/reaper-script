@@ -1,4 +1,4 @@
--- VocalFX: transcribe a track's audio items with whisper.cpp, in the background.
+-- Throw Editor: transcribe a track's audio items with whisper.cpp, in the background.
 -- Per item: export 16 kHz WAV (a few seconds of audio per defer cycle) -> run whisper-cli in the background ->
 -- poll for its ".done" file -> parse the JSON -> words in project time -> optional loudness refinement.
 

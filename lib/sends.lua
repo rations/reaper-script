@@ -1,4 +1,4 @@
--- VocalFX: sends from a source track to FX-return tracks, and pulses on each send's volume envelope.
+-- Throw Editor: sends from a source track to FX-return tracks, and pulses on each send's volume envelope.
 --
 -- Verified on REAPER 7.61 (Mac):
 -- * GetTrackSendInfo_Value(src, 0, i, "P_ENV:<VOLENV") returns the envelope (userdata) even for a new send;
@@ -73,7 +73,7 @@ function M.make_wet(tr)
   for _, pr in ipairs(probs) do
     if pr.fixable then reaper.TrackFX_SetParamNormalized(tr, pr.fx, pr.param, 0) end
   end
-  reaper.Undo_EndBlock("VocalFX: make return 100% wet", -1)
+  reaper.Undo_EndBlock("Throw Editor: make return 100% wet", -1)
 end
 
 -- All sends of src to other tracks: { {idx=, dest=, label=, fx=} }
@@ -103,7 +103,7 @@ end
 function M.add_send(src, dest)
   reaper.Undo_BeginBlock()
   local idx = reaper.CreateTrackSend(src, dest)
-  reaper.Undo_EndBlock("VocalFX: add send to " .. M.track_label(dest), -1)
+  reaper.Undo_EndBlock("Throw Editor: add send to " .. M.track_label(dest), -1)
   return idx
 end
 
@@ -271,7 +271,7 @@ function M.apply(src, send_idx, dest_label, spans, op, gain, ramp, desc)
   reaper.PreventUIRefresh(-1)
   reaper.TrackList_AdjustWindows(false)
   reaper.UpdateArrange()
-  reaper.Undo_EndBlock(desc or ("VocalFX: " .. op .. " on " .. dest_label), -1)
+  reaper.Undo_EndBlock(desc or ("Throw Editor: " .. op .. " on " .. dest_label), -1)
   return env ~= nil
 end
 

@@ -4,10 +4,10 @@ Usage: python3 -I tools/apidoc.py [--doc PATH] Name [Name...]
 Default doc: reascript/reascripthelp-7.61-mac.html in the reference docs folder (see below)."""
 import html, os, re, sys
 
-# Reference docs folder: $VOCALFX_REF, else reference/ in the repo (not committed; e.g. a link to wherever the
+# Reference docs folder: $THROWEDITOR_REF, else reference/ in the repo (not committed; e.g. a link to wherever the
 # docs are kept). It holds reascript/reascripthelp-*.html (REAPER: Help > ReaScript documentation, saved per
 # REAPER version) and reaimgui/release/reaper_imgui_doc.html (ReaImGui: its "ReaImGui documentation" action).
-REF = os.environ.get("VOCALFX_REF") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "reference")
+REF = os.environ.get("THROWEDITOR_REF") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "reference")
 
 args = sys.argv[1:]
 doc = os.path.join(REF, "reascript", "reascripthelp-7.61-mac.html")
