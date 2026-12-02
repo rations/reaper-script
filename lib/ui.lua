@@ -8,6 +8,7 @@ local P = require("platform")
 local Tm = require("timing")
 local Wv = require("wave")
 local Fd = require("fades")
+local Th = require("throws")
 
 local M = {}
 
@@ -36,6 +37,7 @@ local st = {
   draft_mode = "whole", -- "whole" or "end"
   view0 = 0, view1 = 1, -- waveform editor time range
   wave_send = nil,      -- send index the editor applies to
+  solo = nil,           -- {src=, dest=, label=, saved=} while one return is soloed (other sends muted)
 }
 
 local COL_PULSED = 0xFFB040FF
@@ -164,6 +166,16 @@ local function do_apply(s, mode)
   local desc = string.format("VocalFX: %s → %s (%d %s)", what, s.label, #out, #out == 1 and "span" or "spans")
   if S.apply(st.src, s.idx, s.label, out, op, S.db_to_gain(st.cfg.level_db), ramp, desc) then
     st.msg = desc:gsub("^VocalFX: ", "") .. " — on " .. kind
+    -- remember the new throws (and forget ones that are gone) so the throw editor can load them again
+    local recs = {}
+    if op == "pulse" then
+      for _, th in ipairs(out) do
+        recs[#recs + 1] = { a = th.t0, b = th.t0 + th.fade_in, c = th.t1, d = th.t1 + th.fade_out,
+          level_db = st.cfg.level_db, in_shape = th.in_shape, out_shape = th.out_shape, pts = {} }
+      end
+    end
+    Th.record(st.src, s.dest, S.peek_env(st.src, s.idx), recs)
+    st.draft_sig = nil -- the throw editor reloads (shows the throw just written)
     if mode ~= "remove" and st.cfg.audition then audition(out[1].t0) end
   else
     st.msg = "Could not get the send's volume envelope."
@@ -437,8 +449,12 @@ end
 ---------------------------------------------------------------- fade shape picker
 -- A small picture of the chosen fade shape; clicking it opens the list of shapes (like REAPER's fade menu).
 -- key = "fade_in_shape" or "fade_out_shape". The same setting is used by Whole/End and by the throw editor.
-local function shape_picker(key, rising)
-  local shape = st.cfg[key]
+-- With `d` (the throw editor's draft) loaded from an applied throw, the picker changes that throw's own shape;
+-- otherwise it changes the setting used for new throws.
+local function shape_picker(key, rising, d)
+  local field = rising and "in_shape" or "out_shape"
+  local own = d and d.loaded
+  local shape = own and d[field] or st.cfg[key]
   local names = rising and Fd.IN_NAMES or Fd.OUT_NAMES
   ImGui.PushID(ctx, key)
   local h = ImGui.GetFrameHeight(ctx)
@@ -455,8 +471,7 @@ local function shape_picker(key, rising)
   if ImGui.BeginPopup(ctx, "shapes") then
     for s = rising and 1 or 0, 7 do
       if ImGui.Selectable(ctx, "##s" .. s, s == shape, ImGui.SelectableFlags_None, 330, 28) then
-        st.cfg[key] = s
-        C.set(key, s)
+        if own then d[field] = s else st.cfg[key] = s C.set(key, s) end
       end
       local a0, b0 = ImGui.GetItemRectMin(ctx)
       local _, b1 = ImGui.GetItemRectMax(ctx)
@@ -497,6 +512,18 @@ local function len_row(label, key, max_ms, tip)
   end
   if tip and ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, tip) end
   ImGui.PopID(ctx)
+end
+
+-- Solo one return (mutes the source's other sends); again = undo. Only one solo at a time.
+local function unsolo()
+  if st.solo then S.unsolo(st.solo.src, st.solo.saved) st.solo = nil end
+end
+M.unsolo = unsolo
+
+local function toggle_solo(s)
+  local again = st.solo and st.solo.src == st.src and st.solo.dest == s.dest
+  unsolo()
+  if not again then st.solo = { src = st.src, dest = s.dest, label = s.label, saved = S.solo_send(st.src, s.dest) } end
 end
 
 local function draw_returns()
@@ -543,6 +570,12 @@ local function draw_returns()
   end
   ImGui.Separator(ctx)
 
+  if st.solo and not reaper.ValidatePtr2(0, st.solo.src, "MediaTrack*") then st.solo = nil end
+  if st.solo and st.solo.src ~= st.src then
+    ImGui.TextColored(ctx, COL_PULSED, string.format("Solo on: %s → %s", S.track_label(st.solo.src), st.solo.label))
+    ImGui.SameLine(ctx)
+    if ImGui.SmallButton(ctx, "Unsolo") then unsolo() end
+  end
   if not st.src then return end
   if #st.sends == 0 then
     ImGui.TextWrapped(ctx, "This track has no sends yet. Add one to an FX-return track below.")
@@ -577,6 +610,16 @@ local function draw_returns()
         end
       end
       ImGui.TableNextColumn(ctx)
+      local soloed = st.solo and st.solo.src == st.src and st.solo.dest == s.dest
+      if soloed then ImGui.PushStyleColor(ctx, ImGui.Col_Button, 0xC8A020FF) end
+      if ImGui.Button(ctx, "Solo") then toggle_solo(s) end
+      if soloed then ImGui.PopStyleColor(ctx) end
+      if ImGui.IsItemHovered(ctx) then
+        ImGui.SetTooltip(ctx, soloed and "Soloed: only this return is heard (with the dry track). Click to undo." or
+          "Hear only this return (with the dry track): mutes this track's other sends\n" ..
+          "until you click again or close VocalFX.")
+      end
+      ImGui.SameLine(ctx)
       ImGui.BeginDisabled(ctx, #spans == 0)
       if ImGui.Button(ctx, "Whole") then do_apply(s, "whole") end
       ImGui.SameLine(ctx)
@@ -608,13 +651,23 @@ local function find_send(idx)
 end
 
 -- Build the draft throw from the target + settings (called when either changes, or on "Reset").
-local function reset_draft()
+-- If the target already has a throw on the editor's return (applied earlier, still unchanged), that throw is
+-- loaded as it was applied (handles, level, shapes, points) so it can be edited again; `new` = ignore it.
+local function reset_draft(new)
   local spans = target_spans()
   if #spans ~= 1 then st.draft = nil return end
-  local th = throw_for(spans[1], st.draft_mode)
-  st.draft = { a = th.t0, b = th.t0 + th.fade_in, c = th.t1, d = th.t1 + th.fade_out, level_db = st.cfg.level_db,
-    pts = {} }
-  local v0, v1 = math.min(spans[1].t0, th.t0) - 0.4, st.draft.d + 0.6
+  local s = find_send(st.wave_send)
+  local rec = (not new and s) and Th.find(st.src, s.dest, S.peek_env(st.src, s.idx), spans[1].t0, spans[1].t1) or nil
+  if rec then
+    rec.loaded = true
+    rec.applied = { a = rec.a, d = rec.d } -- range of the version in the envelope (cleared on the next Apply)
+    st.draft = rec
+  else
+    local th = throw_for(spans[1], st.draft_mode)
+    st.draft = { a = th.t0, b = th.t0 + th.fade_in, c = th.t1, d = th.t1 + th.fade_out, level_db = st.cfg.level_db,
+      pts = {} }
+  end
+  local v0, v1 = math.min(spans[1].t0, st.draft.a) - 0.4, st.draft.d + 0.6
   if v1 - v0 < 1.5 then local m = (v0 + v1) / 2 v0, v1 = m - 0.75, m + 0.75 end
   st.view0, st.view1 = math.max(0, v0), v1
 end
@@ -625,7 +678,7 @@ local function draft_signature()
   table.sort(idxs)
   local a, b = reaper.GetSet_LoopTimeRange(false, false, 0, 0, false)
   local parts = { table.concat(idxs, ","), #idxs == 0 and string.format("%.4f-%.4f", a, b) or "", st.draft_mode,
-    tostring(st.src) }
+    tostring(st.src), tostring(st.wave_send) }
   for _, k in ipairs({ "level_db", "end_ms", "hold_ms", "fade_in_ms", "fade_out_ms",
     "end_note", "hold_note", "fade_in_note", "fade_out_note" }) do parts[#parts + 1] = tostring(st.cfg[k]) end
   return table.concat(parts, "|")
@@ -655,10 +708,15 @@ local function draw_wave_panel()
   ImGui.BeginDisabled(ctx, st.draft == nil or s == nil)
   if ImGui.Button(ctx, "Apply") then
     local d = st.draft
-    local desc = string.format("VocalFX: throw → %s", s.label)
-    S.apply(st.src, s.idx, s.label, { { t0 = d.a, t1 = d.c, fade_in = d.b - d.a, fade_out = d.d - d.c,
-      in_shape = st.cfg.fade_in_shape, out_shape = st.cfg.fade_out_shape, pts = d.pts } }, "pulse",
+    local desc = string.format("VocalFX: throw → %s%s", s.label, d.applied and " (edited)" or "")
+    local ok = S.apply(st.src, s.idx, s.label, { { t0 = d.a, t1 = d.c, fade_in = d.b - d.a, fade_out = d.d - d.c,
+      in_shape = d.in_shape, out_shape = d.out_shape, pts = d.pts,
+      clear = d.applied and { d.applied.a, d.applied.d } or nil } }, "pulse",
       S.db_to_gain(d.level_db), st.cfg.ramp_ms / 1000, desc)
+    if ok then
+      Th.record(st.src, s.dest, S.peek_env(st.src, s.idx), { d })
+      d.loaded, d.applied = true, { a = d.a, d = d.d } -- from now on this draft re-edits what was just written
+    end
     st.msg = desc:gsub("^VocalFX: ", "")
     if st.cfg.audition then audition(d.a) end
     refresh(true)
@@ -667,8 +725,12 @@ local function draw_wave_panel()
   if ImGui.Button(ctx, "Play throw") then audition(st.draft.a) end
   if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Play from the pre-roll before the throw") end
   ImGui.SameLine(ctx)
-  if ImGui.Button(ctx, "Reset") then reset_draft() end
-  if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Back to the throw from the settings (removes your points)") end
+  if ImGui.Button(ctx, st.draft and st.draft.loaded and "New" or "Reset") then reset_draft(true) end
+  if ImGui.IsItemHovered(ctx) then
+    ImGui.SetTooltip(ctx, st.draft and st.draft.loaded
+      and "Start a new throw from the settings instead of editing the one already applied.\n(Apply then replaces the old one.)"
+      or "Back to the throw from the settings (removes your points)")
+  end
   ImGui.EndDisabled(ctx)
   ImGui.SameLine(ctx)
   local playing = (reaper.GetPlayState() & 1) == 1
@@ -691,11 +753,11 @@ local function draw_wave_panel()
   ImGui.AlignTextToFramePadding(ctx)
   ImGui.Text(ctx, "Fade-in shape")
   ImGui.SameLine(ctx)
-  shape_picker("fade_in_shape", true)
+  shape_picker("fade_in_shape", true, d)
   ImGui.SameLine(ctx, 0, 18)
   ImGui.Text(ctx, "Tail shape")
   ImGui.SameLine(ctx)
-  shape_picker("fade_out_shape", false)
+  shape_picker("fade_out_shape", false, d)
   local npts = #(d.pts or {})
   ImGui.SameLine(ctx, 0, 18)
   if npts > 0 then
@@ -703,10 +765,18 @@ local function draw_wave_panel()
   else
     ImGui.TextDisabled(ctx, "Double-click the orange line to add a point")
   end
+  if d.loaded then
+    ImGui.TextColored(ctx, COL_PULSED, string.format("Editing the throw already on %s", s and s.label or "?"))
+    if ImGui.IsItemHovered(ctx) then
+      ImGui.SetTooltip(ctx, "Loaded as it was last applied. Change it and click Apply to replace it.\n" ..
+        "The settings on the right are for new throws; click New to start from them.")
+    end
+    ImGui.SameLine(ctx)
+  end
   ImGui.TextDisabled(ctx, string.format("start %s · open %.0f ms · until %s · tail %.0f ms (%.2f beats) · level %.1f dB",
     fmt_time(d.a), (d.c - d.a) * 1000, fmt_time(d.c), (d.d - d.c) * 1000, Tm.qn_between(d.c, d.d), d.level_db))
   local env = s and S.peek_env(st.src, s.idx) or nil
-  d.in_shape, d.out_shape = st.cfg.fade_in_shape, st.cfg.fade_out_shape
+  if not d.loaded then d.in_shape, d.out_shape = st.cfg.fade_in_shape, st.cfg.fade_out_shape end
   -- the send envelope's scaling (read only; the envelope is not activated here)
   local senv = s and reaper.GetTrackSendInfo_Value(st.src, 0, s.idx, "P_ENV:<VOLENV")
   d.mode = (senv and reaper.ValidatePtr2(0, senv, "TrackEnvelope*")) and reaper.GetEnvelopeScalingMode(senv) or 1

@@ -46,6 +46,8 @@ if reaper.set_action_options then reaper.set_action_options(1) end
 
 local UI = require("ui")
 UI.init(ImGui)
+-- When the script ends (window closed, action run again, or an error): undo a return Solo (other sends unmuted).
+reaper.atexit(function() UI.unsolo() end)
 
 local function loop()
   local ok2, open = pcall(UI.frame)

@@ -253,7 +253,7 @@ function M.peek_env(src, send_idx)
 end
 
 --[[ Apply an operation to one send for a list of spans, as ONE undo step.
-  op = "pulse" (spans get throws) or "remove". spans: { {t0=, t1=, fade_in=, fade_out=, in_shape=, out_shape=, pts=} }
+  op = "pulse" (spans get throws) or "remove". spans: { {t0=, t1=, fade_in=, fade_out=, in_shape=, out_shape=, pts=, clear=} }
   in project time (fade_in/fade_out in seconds, shapes as in write_pulse; all optional). ]]
 function M.apply(src, send_idx, dest_label, spans, op, gain, ramp, desc)
   reaper.Undo_BeginBlock()
@@ -261,6 +261,8 @@ function M.apply(src, send_idx, dest_label, spans, op, gain, ramp, desc)
   local env = M.get_env(src, send_idx)
   if env then
     for _, s in ipairs(spans) do
+      -- s.clear = {t0, t1}: the previous version of a throw being re-edited; it is removed first (same undo step)
+      if s.clear then M.remove_range(env, s.clear[1], s.clear[2], ramp) end
       if op == "remove" then M.remove_range(env, s.t0, s.t1, ramp)
       else M.write_pulse(env, s.t0, s.t1, gain, ramp, s.fade_in, s.fade_out, s.in_shape, s.out_shape, s.pts) end
     end
@@ -270,6 +272,36 @@ function M.apply(src, send_idx, dest_label, spans, op, gain, ramp, desc)
   reaper.UpdateArrange()
   reaper.Undo_EndBlock(desc or ("VocalFX: " .. op .. " on " .. dest_label), -1)
   return env ~= nil
+end
+
+-- Solo one return: mute every other send of src so only `dest` is heard (with the dry track); `dest`'s own send is
+-- unmuted if it was muted. Returns what was changed, for unsolo. Send mutes only, no track solo.
+function M.solo_send(src, dest)
+  local saved = {}
+  for i = 0, reaper.GetTrackNumSends(src, 0) - 1 do
+    local d = reaper.GetTrackSendInfo_Value(src, 0, i, "P_DESTTRACK")
+    local was = reaper.GetTrackSendInfo_Value(src, 0, i, "B_MUTE")
+    local want = (d == dest) and 0 or 1
+    if was ~= want then
+      saved[#saved + 1] = { dest = d, mute = was }
+      reaper.SetTrackSendInfo_Value(src, 0, i, "B_MUTE", want)
+    end
+  end
+  reaper.TrackList_AdjustWindows(false)
+  return saved
+end
+
+-- Undo solo_send: put back the mute state of each send it changed (found again by return track).
+function M.unsolo(src, saved)
+  if not src or not reaper.ValidatePtr2(0, src, "MediaTrack*") then return end
+  for _, sv in ipairs(saved or {}) do
+    for i = 0, reaper.GetTrackNumSends(src, 0) - 1 do
+      if reaper.GetTrackSendInfo_Value(src, 0, i, "P_DESTTRACK") == sv.dest then
+        reaper.SetTrackSendInfo_Value(src, 0, i, "B_MUTE", sv.mute)
+      end
+    end
+  end
+  reaper.TrackList_AdjustWindows(false)
 end
 
 return M
