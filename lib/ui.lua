@@ -1,4 +1,5 @@
--- VocalFX: the window. Left: words of the source track. Right: the track's FX returns with Whole / End / Remove.
+-- VocalFX: the window. Left: words of the source track, and the throw editor below them. Right: the throw's
+-- settings and the track's FX returns.
 
 local C = require("config")
 local W = require("words")
@@ -38,7 +39,6 @@ local st = {
   draft_sig = nil,      -- what the draft was made from (target + settings); a change resets it
   draft_tsig = nil,     -- the target part of draft_sig (a loaded throw is only reloaded when the target changes)
   panel_active = false, -- a "This throw" slider on the right is being dragged (heard live, written on release)
-  draft_mode = "whole", -- "whole" or "end"
   view0 = 0, view1 = 1, -- waveform editor time range
   wave_send = nil,      -- send index the editor applies to
   solo = nil,           -- {src=, dest=, label=, saved=} while one return is soloed (other sends muted)
@@ -148,44 +148,30 @@ local function L(key, t, backward)
   return Tm.length(st.cfg[key .. "_note"], st.cfg[key .. "_ms"], t, backward)
 end
 
--- The throw (or removal range) for one target span, from the settings.
-local function throw_for(sp, mode)
-  if mode == "remove" then
-    local c = sp.t1 + L("hold", sp.t1)
-    return { t0 = sp.t0, t1 = c + L("fade_out", c) }
-  end
-  local a = sp.t0
-  if mode == "end" then a = math.max(sp.t0, sp.t1 - L("end", sp.t1, true)) end
-  local c = sp.t1 + L("hold", sp.t1)
+-- A new throw for one target span, from the defaults: it covers the whole word (or time selection), then holds
+-- and fades out after it. It is shaped in the throw editor.
+local function throw_for(sp)
+  local a, c = sp.t0, sp.t1 + L("hold", sp.t1)
   return { t0 = a, t1 = c, fade_in = math.min(L("fade_in", a), c - a), fade_out = L("fade_out", c),
     in_shape = st.cfg.fade_in_shape, out_shape = st.cfg.fade_out_shape }
 end
 
-local function do_apply(s, mode)
+-- Remove: the send is closed over each target span, its hold and tail (as the defaults give them).
+local function do_remove(s)
   Pv.stop() -- a live preview is taken away before writing for real
   local spans, kind = target_spans()
   if #spans == 0 then st.msg = "Select words, or make a time selection in REAPER." return end
   local ramp = st.cfg.ramp_ms / 1000
   local out = {}
-  for _, sp in ipairs(spans) do out[#out + 1] = throw_for(sp, mode) end
-  local op = (mode == "remove") and "remove" or "pulse"
-  local what = (mode == "whole" and "Whole") or (mode == "end" and "End") or "Remove"
-  local desc = string.format("VocalFX: %s → %s (%d %s)", what, s.label, #out, #out == 1 and "span" or "spans")
-  if S.apply(st.src, s.idx, s.label, out, op, S.db_to_gain(st.cfg.level_db), ramp, desc) then
+  for _, sp in ipairs(spans) do
+    local c = sp.t1 + L("hold", sp.t1)
+    out[#out + 1] = { t0 = sp.t0, t1 = c + L("fade_out", c) }
+  end
+  local desc = string.format("VocalFX: Remove → %s (%d %s)", s.label, #out, #out == 1 and "span" or "spans")
+  if S.apply(st.src, s.idx, s.label, out, "remove", S.db_to_gain(st.cfg.level_db), ramp, desc) then
     st.msg = desc:gsub("^VocalFX: ", "") .. " — on " .. kind
-    -- remember the new throws (and forget ones that are gone) so the throw editor can load them again
-    local recs = {}
-    if op == "pulse" then
-      for _, th in ipairs(out) do
-        recs[#recs + 1] = { a = th.t0, b = th.t0 + th.fade_in, c = th.t1, d = th.t1 + th.fade_out,
-          level_db = st.cfg.level_db, in_shape = th.in_shape, out_shape = th.out_shape, pts = {},
-          notes = { end_ms = st.cfg.end_note, hold_ms = st.cfg.hold_note, fade_in_ms = st.cfg.fade_in_note,
-            tail_ms = st.cfg.fade_out_note } }
-      end
-    end
-    Th.record(st.src, s.dest, S.peek_env(st.src, s.idx), recs)
-    st.draft_sig, st.draft_tsig = nil, nil -- the throw editor reloads (shows the throw just written)
-    if mode ~= "remove" and st.cfg.audition then audition(out[1].t0) end
+    Th.record(st.src, s.dest, S.peek_env(st.src, s.idx), {}) -- forget the throws that are gone
+    st.draft_sig, st.draft_tsig = nil, nil -- the throw editor reloads
   else
     st.msg = "Could not get the send's volume envelope."
   end
@@ -281,7 +267,7 @@ local function click_word(i)
   sync_time_selection()
 end
 
--- Right-click menu on a word: Whole / End / Remove for each return (acts on all selected words, like the buttons).
+-- Right-click menu on a word: Remove for each return (acts on all selected words, like the buttons).
 local function draw_word_menu()
   if not ImGui.BeginPopup(ctx, "wordmenu") then return end
   local idxs = {}
@@ -298,9 +284,7 @@ local function draw_word_menu()
   for _, s in ipairs(st.sends) do
     ImGui.PushID(ctx, "wm" .. s.idx)
     ImGui.SeparatorText(ctx, s.label)
-    if ImGui.MenuItem(ctx, "Whole") then do_apply(s, "whole") end
-    if ImGui.MenuItem(ctx, "End") then do_apply(s, "end") end
-    if ImGui.MenuItem(ctx, "Remove") then do_apply(s, "remove") end
+    if ImGui.MenuItem(ctx, "Remove throw") then do_remove(s) end
     ImGui.PopID(ctx)
   end
   ImGui.EndPopup(ctx)
@@ -337,7 +321,7 @@ local function draw_words()
     end
     if pulsed then ImGui.PopStyleColor(ctx) end
     -- right button: press on a word, hold and sweep over its neighbours to select them as one run;
-    -- releasing opens the Whole / End / Remove menu (see after the loop)
+    -- releasing opens the Remove menu (see after the loop)
     if ImGui.IsItemHovered(ctx, ImGui.HoveredFlags_AllowWhenBlockedByPopup) then
       if ImGui.IsMouseClicked(ctx, ImGui.MouseButton_Right) then
         st.rdrag = { anchor = i, cur = i, moved = false, keep = st.sel[i] == true }
@@ -351,7 +335,7 @@ local function draw_words()
     if ImGui.IsItemHovered(ctx) and not st.rdrag and not ImGui.IsPopupOpen(ctx, "wordmenu") then
       local tip = string.format("%s – %s", fmt_time(w.t0), fmt_time(w.t1))
       if pulsed then tip = tip .. "\nSend open on: " .. table.concat(pulsed, ", ") end
-      ImGui.SetTooltip(ctx, tip .. "\nRight-click: Whole / End / Remove\n(hold the right button and sweep to take neighbouring words)")
+      ImGui.SetTooltip(ctx, tip .. "\nRight-click: Remove\n(hold the right button and sweep to take neighbouring words)")
     end
   end
   if st.rdrag then
@@ -459,7 +443,7 @@ end
 
 ---------------------------------------------------------------- fade shape picker
 -- A small picture of the chosen fade shape; clicking it opens the list of shapes (like REAPER's fade menu).
--- key = "fade_in_shape" or "fade_out_shape". The same setting is used by Whole/End and by the throw editor.
+-- key = "fade_in_shape" or "fade_out_shape".
 -- With `d` (the throw editor's draft) the picker changes that throw's own shape (an edit: it is written);
 -- without it (right panel) it changes the setting used for new throws.
 local function shape_picker(key, rising, d)
@@ -632,15 +616,13 @@ local function draw_this_throw()
   shape_picker("fade_out_shape", false, d)
   if ImGui.Button(ctx, "Use as defaults") then
     st.cfg.level_db = math.max(-60, d.level_db)
-    st.cfg.end_ms = math.max(0, vals.end_ms)
     st.cfg.hold_ms = math.max(0, vals.hold_ms)
     st.cfg.fade_in_ms, st.cfg.fade_out_ms = vals.fade_in_ms, vals.tail_ms
-    st.cfg.end_note, st.cfg.hold_note = throw_note(d, "end_ms", vals.end_ms), throw_note(d, "hold_ms", vals.hold_ms)
+    st.cfg.hold_note = throw_note(d, "hold_ms", vals.hold_ms)
     st.cfg.fade_in_note = throw_note(d, "fade_in_ms", vals.fade_in_ms)
     st.cfg.fade_out_note = throw_note(d, "tail_ms", vals.tail_ms)
     st.cfg.fade_in_shape, st.cfg.fade_out_shape = d.in_shape, d.out_shape
-    for _, k in ipairs({ "level_db", "end_ms", "hold_ms", "fade_in_ms", "fade_out_ms", "end_note", "hold_note",
-      "fade_in_note", "fade_out_note", "fade_in_shape", "fade_out_shape" }) do C.set(k, st.cfg[k]) end
+    for _, k in ipairs({ "level_db", "hold_ms", "fade_in_ms", "fade_out_ms", "hold_note", "fade_in_note", "fade_out_note", "fade_in_shape", "fade_out_shape" }) do C.set(k, st.cfg[k]) end
     st.msg = "Defaults for new throws set from this throw"
   end
   if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "New throws will start like this one.") end
@@ -649,11 +631,10 @@ end
 
 local function draw_defaults()
   local rv, v
-  ImGui.TextDisabled(ctx, "New throws (and Whole / End) start from these.")
+  ImGui.TextDisabled(ctx, "New throws start from these (over the whole word or time selection).")
   ImGui.SetNextItemWidth(ctx, 140)
   rv, v = ImGui.SliderDouble(ctx, "Send level (dB)", st.cfg.level_db, -60, 6, "%.1f")
   if rv then st.cfg.level_db = v C.set("level_db", v) end
-  len_row("End length", "end", 1000, "Whole uses the whole word; End uses only its last part.")
   len_row("Hold after word", "hold", 2000, "Keep the send open this long after the word ends.")
   len_row("Fade in", "fade_in", 1000, "The throw rises over this time (0 = hard edge).")
   ImGui.SameLine(ctx)
@@ -700,17 +681,11 @@ local function draw_returns()
   ImGui.SetNextItemWidth(ctx, 140)
   rv, v = ImGui.SliderDouble(ctx, "Edge ramp (ms)", st.cfg.ramp_ms, 0, 20, "%.1f")
   if rv then st.cfg.ramp_ms = v C.set("ramp_ms", v) end
-  rv, v = ImGui.Checkbox(ctx, "Play after Whole/End", st.cfg.audition)
-  if rv then st.cfg.audition = v C.set("audition", v) end
-  if ImGui.IsItemHovered(ctx) then
-    ImGui.SetTooltip(ctx, "Starts playback a little before the new throw so you hear it right away.")
-  end
-  if st.cfg.audition then
-    ImGui.SameLine(ctx)
-    ImGui.SetNextItemWidth(ctx, 90)
-    rv, v = ImGui.SliderDouble(ctx, "pre-roll (ms)", st.cfg.preroll_ms, 0, 4000, "%.0f")
-    if rv then st.cfg.preroll_ms = v C.set("preroll_ms", v) end
-  end
+  ImGui.SameLine(ctx)
+  ImGui.SetNextItemWidth(ctx, 90)
+  rv, v = ImGui.SliderDouble(ctx, "Play throw pre-roll (ms)", st.cfg.preroll_ms, 0, 4000, "%.0f")
+  if rv then st.cfg.preroll_ms = v C.set("preroll_ms", v) end
+  if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "\"Play throw\" starts this long before the throw.") end
   ImGui.Separator(ctx)
 
   if st.solo and not reaper.ValidatePtr2(0, st.solo.src, "MediaTrack*") then st.solo = nil end
@@ -764,11 +739,10 @@ local function draw_returns()
       end
       ImGui.SameLine(ctx)
       ImGui.BeginDisabled(ctx, #spans == 0)
-      if ImGui.Button(ctx, "Whole") then do_apply(s, "whole") end
-      ImGui.SameLine(ctx)
-      if ImGui.Button(ctx, "End") then do_apply(s, "end") end
-      ImGui.SameLine(ctx)
-      if ImGui.Button(ctx, "Remove") then do_apply(s, "remove") end
+      if ImGui.Button(ctx, "Remove") then do_remove(s) end
+      if ImGui.IsItemHovered(ctx) then
+        ImGui.SetTooltip(ctx, "Remove the throws on this return from the selected words (or time selection)")
+      end
       ImGui.EndDisabled(ctx)
       ImGui.PopID(ctx)
     end
@@ -806,11 +780,10 @@ local function reset_draft(new)
     rec.applied = { a = rec.a, d = rec.d } -- range of the version in the envelope (cleared before rewriting it)
     st.draft = rec
   else
-    local th = throw_for(spans[1], st.draft_mode)
+    local th = throw_for(spans[1])
     st.draft = { a = th.t0, b = th.t0 + th.fade_in, c = th.t1, d = th.t1 + th.fade_out, level_db = st.cfg.level_db,
       in_shape = st.cfg.fade_in_shape, out_shape = st.cfg.fade_out_shape, pts = {},
-      notes = { end_ms = st.cfg.end_note, hold_ms = st.cfg.hold_note, fade_in_ms = st.cfg.fade_in_note,
-        tail_ms = st.cfg.fade_out_note } }
+      notes = { hold_ms = st.cfg.hold_note, fade_in_ms = st.cfg.fade_in_note, tail_ms = st.cfg.fade_out_note } }
   end
   st.draft.sel = { spans[1].t0, spans[1].t1 }
   st.view_set = true
@@ -828,9 +801,8 @@ local function draft_signature()
   local a, b = reaper.GetSet_LoopTimeRange(false, false, 0, 0, false)
   local target = table.concat({ table.concat(idxs, ","), #idxs == 0 and string.format("%.4f-%.4f", a, b) or "",
     tostring(st.src), tostring(st.wave_send) }, "|")
-  local parts = { target, st.draft_mode }
-  for _, k in ipairs({ "level_db", "end_ms", "hold_ms", "fade_in_ms", "fade_out_ms",
-    "end_note", "hold_note", "fade_in_note", "fade_out_note", "fade_in_shape", "fade_out_shape" }) do parts[#parts + 1] = tostring(st.cfg[k]) end
+  local parts = { target }
+  for _, k in ipairs({ "level_db", "hold_ms", "fade_in_ms", "fade_out_ms", "hold_note", "fade_in_note", "fade_out_note", "fade_in_shape", "fade_out_shape" }) do parts[#parts + 1] = tostring(st.cfg[k]) end
   return table.concat(parts, "|"), target
 end
 
@@ -879,10 +851,6 @@ local function draw_wave_panel()
 
   ImGui.AlignTextToFramePadding(ctx)
   ImGui.Text(ctx, "Throw editor")
-  ImGui.SameLine(ctx)
-  if ImGui.RadioButton(ctx, "Whole", st.draft_mode == "whole") then st.draft_mode = "whole" end
-  ImGui.SameLine(ctx)
-  if ImGui.RadioButton(ctx, "End", st.draft_mode == "end") then st.draft_mode = "end" end
   ImGui.SameLine(ctx)
   local s = find_send(st.wave_send)
   ImGui.SetNextItemWidth(ctx, 170)
@@ -979,8 +947,16 @@ local function draw_wave_panel()
       ImGui.TextDisabled(ctx, "New throw")
       if ImGui.IsItemHovered(ctx) then
         ImGui.SetTooltip(ctx, "Made from the settings on the right; not in the envelope yet.\n" ..
-          "It is written as soon as you change anything here (or use Whole / End).")
+          "It is written as soon as you change anything here, or with \"Write it\".")
       end
+      ImGui.SameLine(ctx)
+      ImGui.BeginDisabled(ctx, s == nil)
+      if ImGui.SmallButton(ctx, "Write it") then
+        commit(d, s) -- as it is; one undo step (the frame after takes it as what is in the envelope)
+        st.base_key = nil
+      end
+      ImGui.EndDisabled(ctx)
+      if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Write this throw to the envelope as it is") end
     end
     ImGui.SameLine(ctx)
     ImGui.TextDisabled(ctx, string.format("start %s · open %.0f ms · until %s · tail %.0f ms (%.2f beats) · level %s dB",

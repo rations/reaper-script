@@ -1,7 +1,8 @@
 # VocalFX Throws (REAPER script)
 
-Send-effect "throws" on words: select words (or a time range) and write a pulse on a send's volume envelope
-to an FX-return track: **Whole** word(s), **End** of the word (last N ms), or **Remove**.
+Send-effect "throws" on words: select words (or a time range), shape the throw in the throw editor (waveform,
+handles, fade shapes, points) and it is written on a send's volume envelope to an FX-return track; **Remove**
+clears it.
 
 - `VocalFX.lua`: the action to load in REAPER (Actions → New action → Load ReaScript…)
 - `lib/`: modules (platform, config, audio export, whisper transcription, words, sends, UI) + vendored rxi/json

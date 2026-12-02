@@ -1,10 +1,10 @@
--- @description VocalFX Throws: send-effect throws on words (whole word, word end, phrases or time ranges)
+-- @description VocalFX Throws: send-effect throws on words (words, phrases or time ranges)
 -- @version 0.1.0
 -- @author VocalFX
 -- @about
 --   Lyrics of the source track (transcribed with whisper.cpp, cached in the project) on the left,
---   the track's FX returns on the right. Select words and click Whole / End to write a pulse on the
---   send's volume envelope; Remove clears it. Works on audio (transcription), MIDI (notes/lyrics)
+--   the track's FX returns on the right. Select words and shape the throw in the throw editor below them: it
+--   is written on the send's volume envelope as you edit it; Remove clears it. Works on audio (transcription), MIDI (notes/lyrics)
 --   and any track via REAPER's time selection.
 --   Requires REAPER 5.95+ and ReaImGui 0.10+ (ReaPack: ReaTeam Extensions). whisper-cli and a ggml model
 --   go in <REAPER resource path>/Data/VocalFX/ (or locate them in Settings).

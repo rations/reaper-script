@@ -11,7 +11,6 @@ M.defaults = {
   model_path = P.join(reaper.GetResourcePath(), "Data", "VocalFX", "ggml-large-v3-turbo.bin"),
   language = "en",     -- whisper -l value; "auto" lets whisper detect it
   threads = P.default_threads(),
-  end_ms = 150,        -- "End" = the last N ms of a word
   hold_ms = 0,         -- keep the send open this long after the word ends
   level_db = -3.4,     -- send-envelope level inside a pulse (hand-drawn reference pulse: gain 0.676 = -3.4 dB)
   ramp_ms = 0.5,       -- edge length when there is no fade (hand-drawn reference pulse: 0.5 ms)
@@ -19,8 +18,7 @@ M.defaults = {
   fade_out_ms = 0,     -- tail: throw falls to silence over this time after the word (+ hold)
   refine = true,       -- snap word starts/ends to the audio after transcription
   refine_db = 24,      -- a word ends where the level falls this many dB below the word's peak
-  end_note = "ms",     -- "ms" or a note value (see timing.lua), for each length below
-  hold_note = "ms",
+  hold_note = "ms",    -- "ms" or a note value (see timing.lua), for each length
   fade_in_note = "ms",
   fade_out_note = "ms",
   fade_in_shape = 1,   -- REAPER fade type 1..7 for the rise (1 = linear); see fades.lua
@@ -28,13 +26,12 @@ M.defaults = {
   snap = false,        -- throw editor: snap handles to REAPER's grid
   autoscroll = true,   -- throw editor: follow playback (page jumps) and the edit cursor
   live_preview = true, -- throw editor: hear the throw while shaping it, before Apply (preview.lua)
-  audition = true,     -- after Whole/End, play from shortly before the new throw
-  preroll_ms = 1000,   -- how far before the throw playback starts
+  preroll_ms = 1000,   -- "Play throw": how far before the throw playback starts
 }
 
-local NUMERIC = { threads = true, end_ms = true, hold_ms = true, level_db = true, ramp_ms = true, refine_db = true,
+local NUMERIC = { threads = true, hold_ms = true, level_db = true, ramp_ms = true, refine_db = true,
   preroll_ms = true, fade_in_ms = true, fade_out_ms = true, fade_in_shape = true, fade_out_shape = true }
-local BOOLEAN = { refine = true, audition = true, snap = true, live_preview = true, autoscroll = true }
+local BOOLEAN = { refine = true, snap = true, live_preview = true, autoscroll = true }
 
 function M.get(key)
   local v = reaper.GetExtState(SECTION, key)
