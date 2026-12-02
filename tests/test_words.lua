@@ -20,7 +20,11 @@ local item_pos, item_len = 0, n / 16000
 local raw = assert(W.from_whisper_json(read(arg[1]), item_pos, item_len))
 local ref = assert(W.from_whisper_json(read(arg[1]), item_pos, item_len))
 W.sanitize(raw)
-W.refine(ref, rms, item_pos, item_len, 24, 0.010)
+local anchors = 0
+for _, x in ipairs(ref) do if x.anchor then anchors = anchors + 1 end end
+print("words with DTW anchor: " .. anchors)
+if anchors > 0 then W.place_by_anchors(ref, rms, item_pos, item_len, 24, 0.010)
+else W.refine(ref, rms, item_pos, item_len, 24, 0.010) end
 print(string.format("%d words; %d frames", #raw, #rms))
 local zero = 0
 for _, w in ipairs(raw) do if w.r1 - w.r0 < 0.001 then zero = zero + 1 end end

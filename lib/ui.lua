@@ -559,10 +559,19 @@ local function draw_wave_panel()
     refresh(true)
   end
   ImGui.SameLine(ctx)
-  if ImGui.Button(ctx, "Play") then audition(st.draft.a) end
+  if ImGui.Button(ctx, "Play throw") then audition(st.draft.a) end
+  if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Play from the pre-roll before the throw") end
   ImGui.SameLine(ctx)
   if ImGui.Button(ctx, "Reset") then reset_draft() end
   ImGui.EndDisabled(ctx)
+  ImGui.SameLine(ctx)
+  local playing = (reaper.GetPlayState() & 1) == 1
+  if playing then
+    if ImGui.Button(ctx, "Stop") then reaper.OnStopButton() end
+  else
+    if ImGui.Button(ctx, "Play") then reaper.OnPlayButton() end
+    if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Play from the edit cursor (white line)") end
+  end
   ImGui.SameLine(ctx)
   local rv, v = ImGui.Checkbox(ctx, "Snap to grid", st.cfg.snap)
   if rv then st.cfg.snap = v C.set("snap", v) end

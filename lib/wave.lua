@@ -7,6 +7,7 @@
 --
 -- Drag A/B/C/D to shape the throw, drag the top line up/down for the level, or drag on an empty part of the
 -- waveform to draw a new throw from where you press to where you release.
+-- The ruler strip on top (and the white cursor line itself) moves REAPER's edit cursor; green = play position.
 -- Verified: a TRACK audio accessor works in PROJECT time (start = first item position) and reads pre-FX audio.
 
 local M = {}
@@ -70,13 +71,42 @@ end
 function M.draw(p)
   local ImGui, ctx = p.ImGui, p.ctx
   local w = math.max(100, ImGui.GetContentRegionAvail(ctx))
-  local h = p.height or 150
+  local RULER = 16
+  local h = (p.height or 150) - RULER
+  local v0, v1 = p.view0, p.view1
+  local playing = (reaper.GetPlayState() & 1) == 1
+
+  -- ruler: click or drag to move REAPER's edit cursor (while playing, playback jumps there on release)
+  local rx, ry = ImGui.GetCursorScreenPos(ctx)
+  ImGui.InvisibleButton(ctx, "##ruler", w, RULER)
+  local r_active = ImGui.IsItemActive(ctx)
+  local r_released = ImGui.IsItemDeactivated(ctx)
+  if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Click or drag to move the edit cursor") end
+  local function rt(x) return v0 + (math.max(rx, math.min(rx + w, x)) - rx) / w * (v1 - v0) end
+  if r_active or r_released then
+    local mx = ImGui.GetMousePos(ctx)
+    local t = rt(mx)
+    if p.snap then t = reaper.SnapToGrid(0, t) end
+    if playing then
+      M.cursor_preview = t
+      if r_released then reaper.SetEditCurPos(t, false, true) M.cursor_preview = nil end
+    else
+      reaper.SetEditCurPos(t, false, false)
+    end
+  end
+  local rdl = ImGui.GetWindowDrawList(ctx)
+  ImGui.DrawList_AddRectFilled(rdl, rx, ry, rx + w, ry + RULER, 0x2A2A2AFF)
+  local qa = math.ceil(reaper.TimeMap2_timeToQN(0, v0))
+  for q = qa, math.floor(reaper.TimeMap2_timeToQN(0, v1)) do
+    local xq = rx + (reaper.TimeMap2_QNToTime(0, q) - v0) / (v1 - v0) * w
+    ImGui.DrawList_AddLine(rdl, xq, ry + RULER - 5, xq, ry + RULER, 0xFFFFFF80, 1)
+  end
+
   local x0, y0 = ImGui.GetCursorScreenPos(ctx)
   ImGui.InvisibleButton(ctx, "##wave", w, h)
   local hovered, active = ImGui.IsItemHovered(ctx), ImGui.IsItemActive(ctx)
   local activated = ImGui.IsItemActivated(ctx)
   local dl = ImGui.GetWindowDrawList(ctx)
-  local v0, v1 = p.view0, p.view1
   local function tx(t) return x0 + (t - v0) / (v1 - v0) * w end
   local function xt(x) return v0 + (x - x0) / w * (v1 - v0) end
   local function gy(g) -- gain -> y (dB scale; 0 gain at the bottom)
@@ -150,6 +180,7 @@ function M.draw(p)
         if dx < bestd and dy < 20 then best, bestd = name, dx end
       end
       if not best and mx > tx(d.b) and mx < tx(d.c) and math.abs(my - gy(gtop)) < 8 then best = "level" end
+      if not best and math.abs(mx - tx(reaper.GetCursorPosition())) < 5 then best = "cursor" end
       M.dragging = best or "new"
       M.press_t = xt(mx)
       M.orig = { a = d.a, b = d.b, c = d.c, d = d.d, level_db = d.level_db }
@@ -170,6 +201,9 @@ function M.draw(p)
         d.d = math.max(t, o.c)
       elseif M.dragging == "level" then
         d.level_db = math.max(DB_MIN + 1, math.min(DB_MAX, yg(my)))
+      elseif M.dragging == "cursor" then
+        if playing then M.cursor_preview = t else reaper.SetEditCurPos(t, false, false) end
+        changed = false
       elseif M.dragging == "new" then
         local s = p.snap and reaper.SnapToGrid(0, M.press_t) or M.press_t
         local a, c = math.min(s, t), math.max(s, t)
@@ -180,7 +214,22 @@ function M.draw(p)
       else ImGui.SetMouseCursor(ctx, ImGui.MouseCursor_ResizeEW) end
     end
   end
+  if ImGui.IsItemDeactivated(ctx) and M.dragging == "cursor" and M.cursor_preview then
+    reaper.SetEditCurPos(M.cursor_preview, false, true)
+    M.cursor_preview = nil
+  end
   if not active then M.dragging = nil end
+  -- edit cursor (white, with a marker in the ruler) and play position (green)
+  local cur = M.cursor_preview or reaper.GetCursorPosition()
+  if cur >= v0 and cur <= v1 then
+    local xc = tx(cur)
+    ImGui.DrawList_AddLine(dl, xc, y0, xc, y0 + h, 0xFFFFFFD0, 1.5)
+    ImGui.DrawList_AddRectFilled(rdl, xc - 4, ry, xc + 4, ry + RULER, 0xFFFFFFD0)
+  end
+  if playing then
+    local pp = reaper.GetPlayPosition()
+    if pp >= v0 and pp <= v1 then ImGui.DrawList_AddLine(dl, tx(pp), y0, tx(pp), y0 + h, 0x40FF60FF, 1.5) end
+  end
   ImGui.DrawList_PopClipRect(dl)
   ImGui.DrawList_AddRect(dl, x0, y0, x0 + w, y0 + h, 0x606060FF)
   if hovered and not active then

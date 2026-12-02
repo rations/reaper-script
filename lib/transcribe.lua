@@ -84,7 +84,11 @@ function M.start(track)
       local argv = { whisper, "-m", model, "-f", self.base .. ".wav", "-t", tostring(C.get("threads")),
         "-l", C.get("language"), "-ml", "1", "-sow", "-ojf", "-np", "-of", self.base }
       local dtw = C.dtw_preset(model)
-      if dtw then argv[#argv + 1] = "-dtw" argv[#argv + 1] = dtw end
+      if dtw then
+        -- DTW word timing needs flash attention off: whisper.cpp v1.9.6 src/whisper.cpp:3823 silently disables
+        -- dtw_token_timestamps when flash_attn is on (and flash_attn is on by default in whisper-cli).
+        argv[#argv + 1] = "-dtw" argv[#argv + 1] = dtw argv[#argv + 1] = "-nfa"
+      end
       local ok, err = P.run_background({ argv }, self.base .. "_job", self.base .. ".log", self.base .. ".done")
       if not ok then self:fail("Could not start whisper: " .. tostring(err)) return end
       self.t_start = reaper.time_precise()
@@ -103,7 +107,14 @@ function M.start(track)
       end
       local words, err = W.from_whisper_json(text, self.item_pos, self.item_len)
       if not words then self:fail(err) return end
-      if C.get("refine") then W.refine(words, self.rms, self.item_pos, self.item_len, C.get("refine_db"), A.FRAME) end
+      local has_anchor = false
+      for _, x in ipairs(words) do if x.anchor then has_anchor = true break end end
+      local rms = C.get("refine") and self.rms or nil
+      if has_anchor then
+        W.place_by_anchors(words, rms, self.item_pos, self.item_len, C.get("refine_db"), A.FRAME)
+      elseif rms then
+        W.refine(words, rms, self.item_pos, self.item_len, C.get("refine_db"), A.FRAME)
+      end
       for _, w in ipairs(words) do self.words[#self.words + 1] = w end
       for _, ext in ipairs({ ".wav", ".done", "_job.sh", "_job.cmd" }) do os.remove(self.base .. ext) end
       self.phase = "next"

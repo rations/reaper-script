@@ -53,7 +53,16 @@ function M.from_whisper_json(text, item_pos, item_len)
       local a, b = seg.offsets.from / 1000, seg.offsets.to / 1000
       if a < item_len then
         b = math.min(b, item_len)
-        out[#out + 1] = { text = w, t0 = item_pos + a, t1 = item_pos + b, r0 = item_pos + a, r1 = item_pos + b }
+        local wd = { text = w, t0 = item_pos + a, t1 = item_pos + b, r0 = item_pos + a, r1 = item_pos + b }
+        -- DTW time of the word's first real token (centiseconds; -1 when DTW was not computed).
+        -- whisper.h: "roughly corresponds to the moment in audio in which the token was output".
+        for _, tok in ipairs(seg.tokens or {}) do
+          if tok.t_dtw and tok.t_dtw >= 0 and not tostring(tok.text):match("^%[_") then
+            wd.anchor = item_pos + tok.t_dtw / 100
+            break
+          end
+        end
+        out[#out + 1] = wd
       end
     end
   end
@@ -133,6 +142,66 @@ function M.refine(words, rms_db, item_pos, item_len, drop_db, frame)
         if new_t1 > next_start then new_t1 = next_start end
         if new_t1 - new_t0 >= MIN_LEN then w.t0, w.t1 = new_t0, new_t1 end
       end
+    end
+  end
+  M.sanitize(words)
+end
+
+--[[ Place words using their DTW anchors (much closer to the sung words than whisper's segment times, which were
+  measured ~0.3 s late on this vocal) and the loudness curve:
+  - start: the quietest 10 ms frame in the 250 ms before the anchor (the consonant dip before the vowel), but not
+    before the previous word's anchor; if that stretch is evenly loud (< 3 dB range), 50 ms before the anchor.
+  - end:   the last frame at most `drop_db` below the word's peak between the anchor and the next word's start
+    (sung notes can dip inside a word, so a short dip does not end it). Without loudness data, the end is the next word's start (or the segment end).
+  Words without an anchor keep whisper's segment times. ]]
+function M.place_by_anchors(words, rms_db, item_pos, item_len, drop_db, frame)
+  frame = frame or 0.010
+  drop_db = drop_db or 24
+  local nf = rms_db and #rms_db or 0
+  local function idx(t)
+    local k = math.floor((t - item_pos) / frame) + 1
+    if k < 1 then k = 1 elseif nf > 0 and k > nf then k = nf end
+    return k
+  end
+  local function tstart(k) return item_pos + (k - 1) * frame end
+  M.sort(words)
+  -- starts
+  for i, w in ipairs(words) do
+    if w.anchor then
+      local prev_anchor = words[i - 1] and (words[i - 1].anchor or words[i - 1].t0) or item_pos
+      local lo = math.max(w.anchor - 0.25, prev_anchor + frame, item_pos)
+      local start = w.anchor - 0.05
+      if nf > 0 and lo < w.anchor then
+        local kmin, kmax = idx(lo), idx(w.anchor)
+        local best, bestk, top = math.huge, nil, -math.huge
+        for k = kmin, kmax do
+          if rms_db[k] < best then best, bestk = rms_db[k], k end
+          if rms_db[k] > top then top = rms_db[k] end
+        end
+        if bestk and top - best >= 3 then start = tstart(bestk) end
+      end
+      w.t0 = math.max(start, lo - frame)
+    end
+  end
+  -- ends
+  for i, w in ipairs(words) do
+    if w.anchor then
+      local nxt = words[i + 1]
+      local limit = nxt and nxt.t0 or math.min(item_pos + item_len, w.anchor + (w.r1 - w.r0) + 0.5)
+      local t1 = limit
+      if nf > 0 then
+        local ka, kl = idx(w.anchor), idx(limit - 1e-6)
+        local peak = -120
+        for k = idx(w.t0), ka + 5 do if rms_db[k] and rms_db[k] > peak then peak = rms_db[k] end end
+        local thr = math.max(peak - drop_db, -60)
+        -- last loud frame before the next word (sung notes can dip inside a word, so no "first gap" rule)
+        local kend = ka
+        for k = kl, ka, -1 do
+          if rms_db[k] >= thr then kend = k break end
+        end
+        t1 = math.min(limit, tstart(kend) + frame)
+      end
+      w.t1 = math.max(t1, w.t0 + MIN_LEN)
     end
   end
   M.sanitize(words)
