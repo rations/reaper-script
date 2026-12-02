@@ -147,16 +147,25 @@ function M.refine(words, rms_db, item_pos, item_len, drop_db, frame)
   M.sanitize(words)
 end
 
---[[ Place words using their DTW anchors (much closer to the sung words than whisper's segment times, which were
-  measured ~0.3 s late on this vocal) and the loudness curve:
-  - start: the quietest 10 ms frame in the 250 ms before the anchor (the consonant dip before the vowel), but not
-    before the previous word's anchor; if that stretch is evenly loud (< 3 dB range), 50 ms before the anchor.
-  - end:   the last frame at most `drop_db` below the word's peak between the anchor and the next word's start
-    (sung notes can dip inside a word, so a short dip does not end it). Without loudness data, the end is the next word's start (or the segment end).
-  Words without an anchor keep whisper's segment times. ]]
+--[[ Place words using their DTW anchors and the loudness curve.
+  whisper's DTW time ("anchor") is much closer to the singing than its segment times (which were ~0.3 s late on
+  the test vocal), but it is not the word start: measured on the test vocal, the anchor of "us" (57.547) is at its
+  very end, the anchor of "dry" (57.967) is in the middle of its vowel (the "d" closure is at 57.54-57.56).
+  So word starts are chosen together:
+  - start of word i: a 10 ms frame between (anchor of word i-1) - 150 ms and anchor of word i;
+  - all starts are picked at once (dynamic programming) to be as quiet as possible in total (the gaps and consonant
+    closures between sung words), in order, with every word at least MIN_WORD long. This stops two neighbouring
+    words from claiming the same gap.
+  - end of word i: the last frame at most `drop_db` below the word's peak before the next word's start
+    (sung notes can dip inside a word, so a short dip does not end it).
+  Without loudness data the starts are the anchors and each word ends where the next starts. ]]
+local MIN_WORD = 0.060
 function M.place_by_anchors(words, rms_db, item_pos, item_len, drop_db, frame)
   frame = frame or 0.010
   drop_db = drop_db or 24
+  M.sort(words)
+  local n = #words
+  if n == 0 then return end
   local nf = rms_db and #rms_db or 0
   local function idx(t)
     local k = math.floor((t - item_pos) / frame) + 1
@@ -164,45 +173,79 @@ function M.place_by_anchors(words, rms_db, item_pos, item_len, drop_db, frame)
     return k
   end
   local function tstart(k) return item_pos + (k - 1) * frame end
-  M.sort(words)
-  -- starts
-  for i, w in ipairs(words) do
-    if w.anchor then
-      local prev_anchor = words[i - 1] and (words[i - 1].anchor or words[i - 1].t0) or item_pos
-      local lo = math.max(w.anchor - 0.25, prev_anchor + frame, item_pos)
-      local start = w.anchor - 0.05
-      if nf > 0 and lo < w.anchor then
-        local kmin, kmax = idx(lo), idx(w.anchor)
-        local best, bestk, top = math.huge, nil, -math.huge
-        for k = kmin, kmax do
-          if rms_db[k] < best then best, bestk = rms_db[k], k end
-          if rms_db[k] > top then top = rms_db[k] end
+  local anchor = {}
+  for i, w in ipairs(words) do anchor[i] = w.anchor or w.r0 or w.t0 end
+
+  if nf == 0 then
+    for i, w in ipairs(words) do
+      w.t0 = anchor[i]
+      w.t1 = words[i + 1] and anchor[i + 1] or (anchor[i] + (w.r1 - w.r0))
+    end
+    M.sanitize(words)
+    return
+  end
+
+  -- candidate frame ranges for each start
+  local gap = math.max(1, math.floor(MIN_WORD / frame + 0.5))
+  local lo, hi = {}, {}
+  for i = 1, n do
+    local a = (i > 1) and (anchor[i - 1] - 0.150) or (anchor[i] - 0.5)
+    lo[i] = idx(math.max(a, item_pos))
+    -- keep a valid placement possible: each range starts >= MIN_WORD after the previous range's start
+    if i > 1 and lo[i] < lo[i - 1] + gap then lo[i] = lo[i - 1] + gap end
+    hi[i] = math.max(lo[i], idx(anchor[i]))
+  end
+  -- DP: best[i][k] = quietness of start k for word i + best compatible choice for words 1..i-1
+  local best, from = {}, {}
+  for i = 1, n do
+    best[i], from[i] = {}, {}
+    -- prefix maximum over the previous word's candidates
+    local pk, pmax, pbest = (i > 1) and lo[i - 1] or nil, -math.huge, nil
+    for k = lo[i], hi[i] do
+      local score = -(rms_db[k] or -120)
+      if i == 1 then
+        best[i][k] = score
+      else
+        while pk and pk <= hi[i - 1] and pk <= k - gap do
+          local b = best[i - 1][pk]
+          if b and b > pmax then pmax, pbest = b, pk end
+          pk = pk + 1
         end
-        if bestk and top - best >= 3 then start = tstart(bestk) end
+        if pbest then best[i][k], from[i][k] = score + pmax, pbest end
       end
-      w.t0 = math.max(start, lo - frame)
     end
   end
+  -- pick the best last start, walk back
+  local bk, bv = nil, -math.huge
+  for k, v in pairs(best[n]) do if v > bv then bk, bv = k, v end end
+  local starts = {}
+  if bk then
+    local k = bk
+    for i = n, 1, -1 do
+      starts[i] = k
+      k = from[i][k]
+      if not k and i > 1 then starts = nil break end
+    end
+  end
+  if not starts then -- no consistent placement (very dense words): fall back to anchors
+    starts = {}
+    for i = 1, n do starts[i] = idx(anchor[i]) end
+  end
+  for i, w in ipairs(words) do w.t0 = tstart(starts[i]) end
+
   -- ends
   for i, w in ipairs(words) do
-    if w.anchor then
-      local nxt = words[i + 1]
-      local limit = nxt and nxt.t0 or math.min(item_pos + item_len, w.anchor + (w.r1 - w.r0) + 0.5)
-      local t1 = limit
-      if nf > 0 then
-        local ka, kl = idx(w.anchor), idx(limit - 1e-6)
-        local peak = -120
-        for k = idx(w.t0), ka + 5 do if rms_db[k] and rms_db[k] > peak then peak = rms_db[k] end end
-        local thr = math.max(peak - drop_db, -60)
-        -- last loud frame before the next word (sung notes can dip inside a word, so no "first gap" rule)
-        local kend = ka
-        for k = kl, ka, -1 do
-          if rms_db[k] >= thr then kend = k break end
-        end
-        t1 = math.min(limit, tstart(kend) + frame)
-      end
-      w.t1 = math.max(t1, w.t0 + MIN_LEN)
+    local nxt = words[i + 1]
+    local limit = nxt and nxt.t0 or math.min(item_pos + item_len, anchor[i] + (w.r1 - w.r0) + 0.5)
+    local k0, kl = idx(w.t0), idx(limit - 1e-6)
+    local peak = -120
+    for k = k0, kl do if rms_db[k] > peak then peak = rms_db[k] end end
+    local thr = math.max(peak - drop_db, -60)
+    local kend = k0
+    for k = kl, k0, -1 do
+      if rms_db[k] >= thr then kend = k break end
     end
+    w.t1 = math.max(math.min(limit, tstart(kend) + frame), w.t0 + MIN_LEN)
   end
   M.sanitize(words)
 end
