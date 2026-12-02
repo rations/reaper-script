@@ -691,18 +691,17 @@ local function draft_signature()
   return table.concat(parts, "|")
 end
 
--- Top of REAPER's volume envelope lanes: Preferences > Editing Behavior > Envelope Display > "Volume envelope range",
--- read from the ini setting "volenvrange". REAPER lists the choices in this order: -inf..+0dB, -inf..+6dB,
--- -inf..+12dB, -inf..+24dB (strings in the REAPER 7.61 binary); the value is taken as that position.
--- (Not documented; checked against what REAPER's preferences show on macOS.)
-local RANGE_TOP = { [0] = 0, [1] = 6, [2] = 12, [3] = 24 }
+-- Top of REAPER's volume envelope lanes: Preferences > Editing Behavior > Envelope Display > "Volume envelope range"
+-- (choices -inf..+0dB / +6dB / +12dB / +24dB), stored in the ini setting "volenvrange" (not documented).
+-- Only confirmed values are mapped: on macOS, volenvrange = 2 while the preference shows -inf..+6dB
+-- (REAPER 7.61). Any other value draws up to +6 dB and is reported (second return value) instead of guessed.
+local RANGE_TOP = { [2] = 6 }
 local function env_top_db()
-  if reaper.get_config_var_string then
-    local ok, v = reaper.get_config_var_string("volenvrange")
-    local top = ok and RANGE_TOP[tonumber(v) or -1]
-    if top then return top end
-  end
-  return 6
+  if not reaper.get_config_var_string then return 6, nil end
+  local ok, v = reaper.get_config_var_string("volenvrange")
+  local top = ok and RANGE_TOP[tonumber(v) or -1]
+  if top then return top, nil end
+  return 6, ok and v or "?"
 end
 
 local function draw_wave_panel()
@@ -807,12 +806,17 @@ local function draw_wave_panel()
   ImGui.TextDisabled(ctx, string.format("start %s · open %.0f ms · until %s · tail %.0f ms (%.2f beats) · level %.1f dB",
     fmt_time(d.a), (d.c - d.a) * 1000, fmt_time(d.c), (d.d - d.c) * 1000, Tm.qn_between(d.c, d.d), d.level_db))
   local env = s and S.peek_env(st.src, s.idx) or nil
+  local top_db, unknown_range = env_top_db()
+  if unknown_range then
+    ImGui.TextDisabled(ctx, string.format("(REAPER's Volume envelope range setting %s is not known to VocalFX yet: " ..
+      "drawing up to +6 dB)", unknown_range))
+  end
   if not d.loaded then d.in_shape, d.out_shape = st.cfg.fade_in_shape, st.cfg.fade_out_shape end
   -- the send envelope's scaling (read only; the envelope is not activated here)
   local senv = s and reaper.GetTrackSendInfo_Value(st.src, 0, s.idx, "P_ENV:<VOLENV")
   d.mode = (senv and reaper.ValidatePtr2(0, senv, "TrackEnvelope*")) and reaper.GetEnvelopeScalingMode(senv) or 1
   Wv.draw({ ImGui = ImGui, ctx = ctx, track = st.src, words = st.words, view0 = st.view0, view1 = st.view1,
-    draft = d, env = env, snap = st.cfg.snap, top_db = env_top_db(), height = math.max(80, select(2, ImGui.GetContentRegionAvail(ctx)) - 4) })
+    draft = d, env = env, snap = st.cfg.snap, top_db = top_db, height = math.max(80, select(2, ImGui.GetContentRegionAvail(ctx)) - 4) })
   -- live preview: rewrite the envelope when the draft changes (at most every 40 ms while dragging)
   if st.cfg.live_preview and s then
     local ramp = st.cfg.ramp_ms / 1000
