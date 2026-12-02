@@ -274,6 +274,29 @@ function M.apply(src, send_idx, dest_label, spans, op, gain, ramp, desc)
   return env ~= nil
 end
 
+-- Close several sends of src over several spans, as ONE undo step (used by "Undo all").
+-- jobs = { {idx = send index, spans = { {t0, t1}, ... }}, ... }. Envelopes that are not active are left alone.
+-- Returns the number of spans cleared.
+function M.remove_many(src, jobs, ramp, desc)
+  reaper.Undo_BeginBlock()
+  reaper.PreventUIRefresh(1)
+  local n = 0
+  for _, j in ipairs(jobs) do
+    local env = M.peek_env(src, j.idx)
+    if env then
+      for _, sp in ipairs(j.spans) do
+        M.remove_range(env, sp[1], sp[2], ramp)
+        n = n + 1
+      end
+    end
+  end
+  reaper.PreventUIRefresh(-1)
+  reaper.TrackList_AdjustWindows(false)
+  reaper.UpdateArrange()
+  reaper.Undo_EndBlock(desc, -1)
+  return n
+end
+
 -- Solo one return: mute every other send of src so only `dest` is heard (with the dry track); `dest`'s own send is
 -- unmuted if it was muted. Returns what was changed, for unsolo. Send mutes only, no track solo.
 function M.solo_send(src, dest)

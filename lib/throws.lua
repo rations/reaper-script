@@ -141,4 +141,23 @@ function M.list(src, dest, env, v0, v1)
   return out
 end
 
+-- Every span A..D that VocalFX has written on this source + return (all recorded versions, merged where they touch
+-- or overlap), in time order: what "Undo all" clears. Includes versions no longer in the envelope as they were
+-- written (e.g. one whose tail a later throw wrote over), so nothing VocalFX wrote is left behind.
+function M.spans(src, dest)
+  if not src or not dest then return {} end
+  local all = {}
+  for _, r in ipairs(load(src, dest)) do
+    if type(r.a) == "number" and type(r.d) == "number" and r.d >= r.a then all[#all + 1] = { r.a, r.d } end
+  end
+  table.sort(all, function(x, y) return x[1] < y[1] end)
+  local out = {}
+  for _, sp in ipairs(all) do
+    local last = out[#out]
+    if last and sp[1] <= last[2] then last[2] = math.max(last[2], sp[2])
+    else out[#out + 1] = { sp[1], sp[2] } end
+  end
+  return out
+end
+
 return M

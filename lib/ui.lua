@@ -184,6 +184,33 @@ local function do_remove(s)
   refresh(true)
 end
 
+-- "Undo all": back to a clean slate on this source track. Every throw VocalFX wrote on its returns is cleared
+-- (the sends are closed again, as before the first throw), as one undo step, after a confirmation.
+-- The word list and other tracks are not touched; the throw records stay, so Cmd+Z brings the throws back into
+-- the throw editor too.
+local function undo_all()
+  if not st.src then return end
+  Pv.stop()
+  local jobs, total = {}, 0
+  for _, s in ipairs(st.sends) do
+    local spans = Th.spans(st.src, s.dest)
+    if #spans > 0 and S.peek_env(st.src, s.idx) then
+      jobs[#jobs + 1] = { idx = s.idx, spans = spans }
+      total = total + #spans
+    end
+  end
+  if total == 0 then st.msg = "Undo all: no throws on this track's returns." return end
+  local name = S.track_label(st.src)
+  if reaper.ShowMessageBox(string.format("Remove every throw on %s's returns (%d %s)?\n\n" ..
+      "Your lyric edits stay. Cmd+Z (Edit > Undo) brings the throws back.", name, #jobs,
+      #jobs == 1 and "return" or "returns"), "VocalFX: Undo all", 4) ~= 6 then return end
+  S.remove_many(st.src, jobs, st.cfg.ramp_ms / 1000, "VocalFX: Undo all (" .. name .. ")")
+  st.msg = string.format("Undo all: every throw on %s's returns removed (Cmd+Z brings them back)", name)
+  st.draft_sig, st.draft_tsig = nil, nil -- the throw editor reloads (no throws now)
+  st.keep_view = true
+  refresh(true)
+end
+
 ---------------------------------------------------------------- top bar
 local function draw_top()
   ImGui.AlignTextToFramePadding(ctx)
@@ -210,6 +237,12 @@ local function draw_top()
       st.job = T.start(st.src)
       st.msg = st.job.status
     end
+  end
+  ImGui.SameLine(ctx)
+  if ImGui.Button(ctx, "Undo all") then undo_all() end
+  if ImGui.IsItemHovered(ctx, ImGui.HoveredFlags_AllowWhenDisabled) then
+    ImGui.SetTooltip(ctx, "Remove every throw on this track's returns: back to a clean slate.\n" ..
+      "Asks first; lyric edits and other tracks stay. Cmd+Z brings them back.")
   end
   ImGui.EndDisabled(ctx)
   if st.job and not st.job.done then
