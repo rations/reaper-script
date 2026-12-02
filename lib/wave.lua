@@ -91,6 +91,14 @@ end
 
 -- Auto-scroll by pages: the view (v0..v1) moved so that t is in it, 5 % from its left edge, same width,
 -- never before 0. Unchanged when t is already in the view.
+-- Hand scroll: the view grabbed as v0..v1, moved by dx_frac of its width (mouse moved right = earlier times come
+-- into view), same width, never before 0.
+function M.pan(v0, v1, dx_frac)
+  local wd = v1 - v0
+  local a = math.max(0, v0 - dx_frac * wd)
+  return a, a + wd
+end
+
 function M.follow(v0, v1, t)
   if t >= v0 and t <= v1 then return v0, v1 end
   local w = v1 - v0
@@ -101,7 +109,8 @@ end
 --[[ Draw the editor and handle dragging.
   p = { ImGui=, ctx=, track=, words=, view0=, view1=, draft={a,b,c,d,level_db}|nil, env=existing envelope|nil,
         sel={t0, t1}|nil (REAPER's time selection), snap=bool, height=number }
-  Outputs for the caller: M.rdrag (ruler being dragged), M.sel_drag / M.sel_done (time selection from the ruler).
+  Outputs for the caller: M.rdrag (ruler being dragged), M.sel_drag / M.sel_done (time selection from the ruler),
+  M.pan_view = {v0, v1} (hand scroll in the ruler; the caller takes it as its view and clears it).
   Returns true if the draft changed. ]]
 function M.draw(p)
   local ImGui, ctx = p.ImGui, p.ctx
@@ -113,7 +122,9 @@ function M.draw(p)
 
   -- Ruler, like REAPER's timeline above the tracks:
   --   click = move the edit cursor (while playing, playback jumps there)
-  --   drag = make a time selection; drag one of its two tabs = move that edge (snaps with "Snap to grid").
+  --   drag = hand scroll: the timeline moves with the mouse until it is let go (M.pan_view = the new view)
+  --   drag one of the time selection's two tabs = move that edge; Shift+drag = make a new time selection
+  --   (both snap with "Snap to grid").
   -- The time selection is REAPER's own: p.sel is read from REAPER each frame, and the caller writes M.sel_drag
   -- (while dragging) / M.sel_done (on release) back to it, so both windows always show the same selection.
   local rx, ry = ImGui.GetCursorScreenPos(ctx)
@@ -133,22 +144,29 @@ function M.draw(p)
   local rmx = ImGui.GetMousePos(ctx)
   if r_activated then
     local tab = tab_at(rmx)
-    M.rdrag = { tab = tab, x = rmx, t = rt(rmx), other = tab and sel[3 - tab], moved = false }
+    local shift = (ImGui.GetKeyMods(ctx) & ImGui.Mod_Shift) ~= 0
+    M.rdrag = { tab = tab, x = rmx, t = rt(rmx), other = tab and sel[3 - tab], moved = false,
+      make_sel = not tab and shift, pan = not tab and not shift, v0 = v0, v1 = v1 }
   end
   if r_active and M.rdrag then
     local g, t = M.rdrag, snapt(rt(rmx))
     if math.abs(rmx - g.x) >= 3 then g.moved = true end
     if g.tab then
       M.sel_drag = { math.min(t, g.other), math.max(t, g.other) }
-    elseif g.moved then
+    elseif g.make_sel and g.moved then
       local s0 = snapt(g.t)
       M.sel_drag = { math.min(s0, t), math.max(s0, t) }
+    elseif g.pan and g.moved then -- the time grabbed stays under the mouse (the raw mouse x, not clamped)
+      M.pan_view = { M.pan(g.v0, g.v1, (rmx - g.x) / w) }
     end
-    if g.tab or g.moved then ImGui.SetMouseCursor(ctx, ImGui.MouseCursor_ResizeEW) end
+    if g.pan then
+      if g.moved then ImGui.SetMouseCursor(ctx, ImGui.MouseCursor_Hand) end
+    elseif g.tab or g.moved then ImGui.SetMouseCursor(ctx, ImGui.MouseCursor_ResizeEW) end
   end
   if r_released and M.rdrag then
-    if M.rdrag.tab or M.rdrag.moved then
+    if M.rdrag.tab or (M.rdrag.make_sel and M.rdrag.moved) then
       M.sel_done = M.sel_drag
+    elseif M.rdrag.moved then -- end of a hand scroll: the view stays where it was let go
     else
       reaper.SetEditCurPos(snapt(rt(rmx)), false, playing) -- a click: edit cursor (playback jumps there)
     end
@@ -159,7 +177,7 @@ function M.draw(p)
       ImGui.SetMouseCursor(ctx, ImGui.MouseCursor_ResizeEW)
       ImGui.SetTooltip(ctx, "Drag to move this end of the time selection")
     else
-      ImGui.SetTooltip(ctx, "Click: move the edit cursor\nDrag: make a time selection")
+      ImGui.SetTooltip(ctx, "Click: move the edit cursor\nDrag: scroll left / right\nShift+drag: make a time selection")
     end
   end
   local shown = M.sel_drag or sel -- the selection as it is now (while dragging, one frame ahead of REAPER)

@@ -59,6 +59,13 @@ if okw and Wv.follow then
   check(near(a, 3 - 0.2) and near(b - a, 4), "follow: before the view (loop back) -> jumps back")
   a, b = Wv.follow(10, 14, 0.1)
   check(a == 0 and near(b, 4), "follow: never before 0")
+  -- hand scroll in the ruler
+  a, b = Wv.pan(10, 14, 0.25)
+  check(near(a, 9) and near(b, 13), "pan: mouse a quarter width right -> 1 s earlier, same width")
+  a, b = Wv.pan(10, 14, -0.5)
+  check(near(a, 12) and near(b, 16), "pan: mouse half width left -> 2 s later")
+  a, b = Wv.pan(1, 5, 1)
+  check(a == 0 and near(b, 4), "pan: never before 0, width kept")
 elseif okw then
   print("(wave.follow not there yet)")
 else

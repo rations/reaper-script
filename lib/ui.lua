@@ -946,8 +946,8 @@ local function draw_wave_panel()
   local d = st.draft
   if not d or not s then Pv.stop() end
   if not d then
-    ImGui.TextDisabled(ctx, "Select one word, a run of neighbouring words, or drag a time selection in the ruler " ..
-      "above the waveform to shape a throw here.")
+    ImGui.TextDisabled(ctx, "Select one word, a run of neighbouring words, or Shift+drag a time selection in the ruler " ..
+      "above the waveform (or make one in REAPER) to shape a throw here.")
     if not st.view_set then -- nothing shown yet: start around the edit cursor
       local cur = reaper.GetCursorPosition()
       st.view0 = math.max(0, cur - 0.5)
@@ -1008,7 +1008,7 @@ local function draw_wave_panel()
   st.was_running = running
   local after_audition = stopped and st.audition_cur and math.abs(cur - st.audition_cur) < 1e-9
   if stopped then st.audition_cur = nil end -- the next playback from here is the user's own
-  if st.cfg.autoscroll and not (Wv.dragging or st.panel_active) then
+  if st.cfg.autoscroll and not (Wv.dragging or Wv.rdrag or st.panel_active) then
     if stopped and not after_audition then
       st.view0, st.view1 = Wv.follow(st.view0, st.view1, cur)
     end
@@ -1054,6 +1054,8 @@ local function draw_wave_panel()
   -- "loop points linked to time selection" is on, as by default). Words no longer matching it are deselected
   -- (M.frame), so the time selection becomes what the editor and the buttons act on.
   if Wv.sel_drag then reaper.GetSet_LoopTimeRange(true, false, Wv.sel_drag[1], Wv.sel_drag[2], false) end
+  -- hand scroll in the ruler: the waveform moves with the mouse
+  if Wv.pan_view then st.view0, st.view1 = Wv.pan_view[1], Wv.pan_view[2] Wv.pan_view = nil end
   -- a throw clicked in the waveform: its words (or its time selection) become the target, so it is loaded here
   if Wv.pick then
     local r = Wv.pick
