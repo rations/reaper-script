@@ -274,10 +274,9 @@ local function click_word(i)
   sync_time_selection()
 end
 
--- Right-click menu on a word (or a region in the throw editor): Whole / End / Remove for each return
--- (acts on the selected words, else REAPER's time selection, like the buttons).
-local function draw_word_menu(id)
-  if not ImGui.BeginPopup(ctx, id or "wordmenu") then return end
+-- Right-click menu on a word: Whole / End / Remove for each return (acts on all selected words, like the buttons).
+local function draw_word_menu()
+  if not ImGui.BeginPopup(ctx, "wordmenu") then return end
   local idxs = {}
   for i in pairs(st.sel) do idxs[#idxs + 1] = i end
   table.sort(idxs)
@@ -285,9 +284,6 @@ local function draw_word_menu(id)
     ImGui.TextDisabled(ctx, string.format("“%s”", st.words[idxs[1]] and st.words[idxs[1]].text or "?"))
   elseif #idxs > 1 then
     ImGui.TextDisabled(ctx, string.format("%d words: “%s” … “%s”", #idxs, st.words[idxs[1]].text, st.words[idxs[#idxs]].text))
-  else
-    local a, b = reaper.GetSet_LoopTimeRange(false, false, 0, 0, false)
-    ImGui.TextDisabled(ctx, string.format("Region %s – %s", fmt_time(a), fmt_time(b)))
   end
   if #st.sends == 0 then
     ImGui.TextDisabled(ctx, "No returns yet: add a send on the right.")
@@ -665,8 +661,6 @@ end
 -- loaded as it was applied (handles, level, shapes, points) so it can be edited again; `new` = ignore it.
 local function reset_draft(new)
   Pv.stop() -- a drag preview goes; the stored throws are checked against the real envelope
-  local keep_view = st.keep_view
-  st.keep_view = nil
   st.base_key = nil  -- the next frame takes the new draft as "what is in the envelope" (nothing is written)
   local spans = target_spans()
   if #spans ~= 1 then st.draft = nil return end
@@ -682,9 +676,6 @@ local function reset_draft(new)
       in_shape = st.cfg.fade_in_shape, out_shape = st.cfg.fade_out_shape, pts = {} }
   end
   st.draft.sel = { spans[1].t0, spans[1].t1 }
-  st.view_set = true
-  -- a region selected in the editor: the view stays put if the throw fits in it
-  if keep_view and math.min(spans[1].t0, st.draft.a) >= st.view0 and st.draft.d <= st.view1 then return end
   local v0, v1 = math.min(spans[1].t0, st.draft.a) - 0.4, st.draft.d + 0.6
   if v1 - v0 < 1.5 then local m = (v0 + v1) / 2 v0, v1 = m - 0.75, m + 0.75 end
   st.view0, st.view1 = math.max(0, v0), v1
@@ -787,44 +778,40 @@ local function draw_wave_panel()
   local d = st.draft
   if not d or not s then Pv.stop() end
   if not d then
-    ImGui.TextDisabled(ctx, "Select one word, a run of neighbouring words, or drag across the waveform to select a region.")
-    if not st.view_set then -- nothing shown yet: around the edit cursor
-      local cur = reaper.GetCursorPosition()
-      st.view0, st.view1, st.view_set = math.max(0, cur - 0.5), math.max(0, cur - 0.5) + 3, true
+    ImGui.TextDisabled(ctx, "Select one word, a run of neighbouring words, or a time selection to shape a throw here.")
+    return
+  end
+  ImGui.AlignTextToFramePadding(ctx)
+  ImGui.Text(ctx, "Fade-in shape")
+  ImGui.SameLine(ctx)
+  shape_picker("fade_in_shape", true, d)
+  ImGui.SameLine(ctx, 0, 18)
+  ImGui.Text(ctx, "Tail shape")
+  ImGui.SameLine(ctx)
+  shape_picker("fade_out_shape", false, d)
+  local npts = #(d.pts or {})
+  ImGui.SameLine(ctx, 0, 18)
+  if npts > 0 then
+    if ImGui.SmallButton(ctx, string.format("Clear points (%d)", npts)) then d.pts = {} end
+  else
+    ImGui.TextDisabled(ctx, "Double-click the orange line to add a point")
+  end
+  if d.loaded then
+    ImGui.TextColored(ctx, COL_PULSED, string.format("Throw on %s", s and s.label or "?"))
+    if ImGui.IsItemHovered(ctx) then
+      ImGui.SetTooltip(ctx, "This is the throw in the envelope, as you last left it.\n" ..
+        "Every change here is written straight away (one undo step each; Cmd+Z undoes).")
     end
   else
-    ImGui.AlignTextToFramePadding(ctx)
-    ImGui.Text(ctx, "Fade-in shape")
-    ImGui.SameLine(ctx)
-    shape_picker("fade_in_shape", true, d)
-    ImGui.SameLine(ctx, 0, 18)
-    ImGui.Text(ctx, "Tail shape")
-    ImGui.SameLine(ctx)
-    shape_picker("fade_out_shape", false, d)
-    local npts = #(d.pts or {})
-    ImGui.SameLine(ctx, 0, 18)
-    if npts > 0 then
-      if ImGui.SmallButton(ctx, string.format("Clear points (%d)", npts)) then d.pts = {} end
-    else
-      ImGui.TextDisabled(ctx, "Double-click the orange line to add a point · drag elsewhere to select a region")
+    ImGui.TextDisabled(ctx, "New throw")
+    if ImGui.IsItemHovered(ctx) then
+      ImGui.SetTooltip(ctx, "Made from the settings on the right; not in the envelope yet.\n" ..
+        "It is written as soon as you change anything here (or use Whole / End).")
     end
-    if d.loaded then
-      ImGui.TextColored(ctx, COL_PULSED, string.format("Throw on %s", s and s.label or "?"))
-      if ImGui.IsItemHovered(ctx) then
-        ImGui.SetTooltip(ctx, "This is the throw in the envelope, as you last left it.\n" ..
-          "Every change here is written straight away (one undo step each; Cmd+Z undoes).")
-      end
-    else
-      ImGui.TextDisabled(ctx, "New throw")
-      if ImGui.IsItemHovered(ctx) then
-        ImGui.SetTooltip(ctx, "Made from the settings on the right; not in the envelope yet.\n" ..
-          "It is written as soon as you change anything here (or use Whole / End).")
-      end
-    end
-    ImGui.SameLine(ctx)
-    ImGui.TextDisabled(ctx, string.format("start %s · open %.0f ms · until %s · tail %.0f ms (%.2f beats) · level %s dB",
-      fmt_time(d.a), (d.c - d.a) * 1000, fmt_time(d.c), (d.d - d.c) * 1000, Tm.qn_between(d.c, d.d), Wv.fmt_db(d.level_db)))
   end
+  ImGui.SameLine(ctx)
+  ImGui.TextDisabled(ctx, string.format("start %s · open %.0f ms · until %s · tail %.0f ms (%.2f beats) · level %s dB",
+    fmt_time(d.a), (d.c - d.a) * 1000, fmt_time(d.c), (d.d - d.c) * 1000, Tm.qn_between(d.c, d.d), Wv.fmt_db(d.level_db)))
   local env = s and S.peek_env(st.src, s.idx) or nil
   local top_db, unknown_range = env_top_db()
   if unknown_range then
@@ -833,37 +820,9 @@ local function draw_wave_panel()
   end
   -- the send envelope's scaling (read only; the envelope is not activated here)
   local senv = s and reaper.GetTrackSendInfo_Value(st.src, 0, s.idx, "P_ENV:<VOLENV")
-  local mode = (senv and reaper.ValidatePtr2(0, senv, "TrackEnvelope*")) and reaper.GetEnvelopeScalingMode(senv) or 1
-  if d then d.mode = mode end
-  local la, lb = reaper.GetSet_LoopTimeRange(false, false, 0, 0, false)
+  d.mode = (senv and reaper.ValidatePtr2(0, senv, "TrackEnvelope*")) and reaper.GetEnvelopeScalingMode(senv) or 1
   Wv.draw({ ImGui = ImGui, ctx = ctx, track = st.src, words = st.words, view0 = st.view0, view1 = st.view1,
-    draft = d, env = env, sel = lb > la and { la, lb } or nil, snap = st.cfg.snap, top_db = top_db,
-    height = math.max(80, select(2, ImGui.GetContentRegionAvail(ctx)) - 4) })
-  -- a region dragged out on the waveform: it becomes the target (words off, REAPER's time selection follows)
-  if Wv.region then
-    if next(st.sel) then st.sel, st.anchor = {}, nil end
-    reaper.GetSet_LoopTimeRange(true, false, Wv.region[1], Wv.region[2], false)
-  end
-  if Wv.region_done then
-    local r = Wv.region_done
-    Wv.region_done = nil
-    st.sel, st.anchor = {}, nil
-    reaper.GetSet_LoopTimeRange(true, false, r[1], r[2], false)
-    reaper.SetEditCurPos(r[1], false, false)
-    st.keep_view, st.draft_sig = true, nil -- reload the editor for it (also when it is the same region again)
-  end
-  -- right-click inside the selected words / region: Whole / End / Remove
-  if Wv.menu_t then
-    local t = Wv.menu_t
-    Wv.menu_t = nil
-    local a, b
-    for _, sp in ipairs(target_spans()) do
-      a, b = math.min(a or sp.t0, sp.t0), math.max(b or sp.t1, sp.t1)
-    end
-    if a and t >= a and t <= b then ImGui.OpenPopup(ctx, "regionmenu") end
-  end
-  draw_word_menu("regionmenu")
-  if not d then return end
+    draft = d, env = env, snap = st.cfg.snap, top_db = top_db, height = math.max(80, select(2, ImGui.GetContentRegionAvail(ctx)) - 4) })
   -- Changes are written as they are made: while dragging, a live preview (heard straight away, no undo point);
   -- on release (or any other change: shape, deleted point...) the throw is written for real as one undo step.
   if s then

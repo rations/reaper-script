@@ -91,9 +91,7 @@ end
 
 --[[ Draw the editor and handle dragging.
   p = { ImGui=, ctx=, track=, words=, view0=, view1=, draft={a,b,c,d,level_db}|nil, env=existing envelope|nil,
-        sel={t0, t1}|nil (REAPER's time selection, drawn as a band), snap=bool, height=number }
-  Dragging across empty waveform selects a region: M.region = {t0, t1} while dragging, M.region_done on release.
-  A right-click on empty waveform sets M.menu_t (the time clicked). The caller reads and clears these.
+        snap=bool, height=number }
   Returns true if the draft changed. ]]
 function M.draw(p)
   local ImGui, ctx = p.ImGui, p.ctx
@@ -150,16 +148,6 @@ function M.draw(p)
 
   ImGui.DrawList_PushClipRect(dl, x0, y0, x0 + w, y0 + h, true)
   ImGui.DrawList_AddRectFilled(dl, x0, y0, x0 + w, y0 + h, 0x1C1C1CFF)
-  -- the region being dragged out, else REAPER's time selection
-  local ra, rb
-  if M.dragging == "region" and M.region then ra, rb = M.region[1], M.region[2]
-  elseif p.sel then ra, rb = p.sel[1], p.sel[2] end
-  if ra and rb > ra and rb > v0 and ra < v1 then
-    local xa, xb = math.max(x0, tx(ra)), math.min(x0 + w, tx(rb))
-    ImGui.DrawList_AddRectFilled(dl, xa, y0, xb, y0 + h, 0xFFFFFF1A)
-    ImGui.DrawList_AddLine(dl, xa, y0, xa, y0 + h, 0xFFFFFF50, 1)
-    ImGui.DrawList_AddLine(dl, xb, y0, xb, y0 + h, 0xFFFFFF50, 1)
-  end
   -- waveform
   local cols = math.floor(w)
   local pk = compute_peaks(p.track, v0, v1, cols)
@@ -213,7 +201,6 @@ function M.draw(p)
   -- draft throw (bright) with handles
   local changed = false
   local d = p.draft
-  local gtop, hs, point_at
   if d then
     d.pts = d.pts or {}
     M.prepare(d)
@@ -223,8 +210,8 @@ function M.draw(p)
       if px then ImGui.DrawList_AddLine(dl, px, py, x0 + c, yy, 0xFFB040FF, 2) end
       px, py = x0 + c, yy
     end
-    gtop = 10 ^ (d.level_db / 20)
-    hs = { a = { d.a, 0 }, b = { d.b, gtop }, c = { d.c, gtop }, d = { d.d, 0 } }
+    local gtop = 10 ^ (d.level_db / 20)
+    local hs = { a = { d.a, 0 }, b = { d.b, gtop }, c = { d.c, gtop }, d = { d.d, 0 } }
     for name, hv in pairs(hs) do
       local col = (M.dragging == name) and 0xFFFFFFFF or 0xFFB040FF
       ImGui.DrawList_AddCircleFilled(dl, tx(hv[1]), gy(hv[2]) + ((hv[2] == 0) and -4 or 0), 5, col)
@@ -234,7 +221,7 @@ function M.draw(p)
       local s0, s1 = bounds(d, q.sec)
       return tx(s0 + q.x * (s1 - s0)), gy(q.r * gtop)
     end
-    point_at = function(mx, my)
+    local function point_at(mx, my)
       local best_i, best_d = nil, 8
       for i, q in ipairs(d.pts) do
         local s0, s1 = bounds(d, q.sec)
@@ -254,46 +241,42 @@ function M.draw(p)
         ImGui.DrawList_AddCircle(dl, qx, qy, 4.5, 0x000000FF, 0, 1)
       end
     end
-  end
-  local skip = false
-  if hovered then
-    local mx, my = ImGui.GetMousePos(ctx)
-    local i = d and point_at(mx, my)
-    if d and ImGui.IsMouseDoubleClicked(ctx, 0) then
-      skip = true
-      if i then
-        table.remove(d.pts, i)
-        M.dragging = "none"
-        changed = true
-      else
-        local t = xt(mx)
-        if t > d.a and t < d.d then
-          local sec = (t < d.b and "in") or (t <= d.c and "hold") or "out"
-          local s0, s1 = bounds(d, sec)
-          if s1 > s0 then
-            local x = (t - s0) / (s1 - s0)
-            local q = { sec = sec, x = x, r = d.fn[sec](x) }
-            d.pts[#d.pts + 1] = q
-            M.dragging, M.drag_pt = "pt", q
-            M.grab = { mx = mx, my = my, x = q.x, r = q.r }
-            changed = true
+    local skip = false
+    if hovered then
+      local mx, my = ImGui.GetMousePos(ctx)
+      local i = point_at(mx, my)
+      if ImGui.IsMouseDoubleClicked(ctx, 0) then
+        skip = true
+        if i then
+          table.remove(d.pts, i)
+          M.dragging = "none"
+          changed = true
+        else
+          local t = xt(mx)
+          if t > d.a and t < d.d then
+            local sec = (t < d.b and "in") or (t <= d.c and "hold") or "out"
+            local s0, s1 = bounds(d, sec)
+            if s1 > s0 then
+              local x = (t - s0) / (s1 - s0)
+              local q = { sec = sec, x = x, r = d.fn[sec](x) }
+              d.pts[#d.pts + 1] = q
+              M.dragging, M.drag_pt = "pt", q
+              M.grab = { mx = mx, my = my, x = q.x, r = q.r }
+              changed = true
+            end
           end
         end
+      elseif i and ImGui.IsMouseClicked(ctx, 1) then
+        table.remove(d.pts, i)
+        changed = true
+      elseif i and not active then
+        ImGui.SetTooltip(ctx, "Drag to move this point.\nDouble-click or right-click to delete it.")
       end
-    elseif i and ImGui.IsMouseClicked(ctx, 1) then
-      table.remove(d.pts, i)
-      changed = true
-    elseif ImGui.IsMouseClicked(ctx, 1) then
-      M.menu_t = xt(mx)
-    elseif i and not active then
-      ImGui.SetTooltip(ctx, "Drag to move this point.\nDouble-click or right-click to delete it.")
     end
-  end
-  -- start dragging: a point, a handle, the level line, the edit cursor, else select a region
-  if activated and not skip then
-    local mx, my = ImGui.GetMousePos(ctx)
-    local best, bestd = nil, 9
-    if d then
+    -- start dragging
+    if activated and not skip then
+      local mx, my = ImGui.GetMousePos(ctx)
+      local best, bestd = nil, 9
       local pi = point_at(mx, my)
       if pi then
         best, bestd, M.drag_pt = "pt", 0, d.pts[pi]
@@ -305,26 +288,15 @@ function M.draw(p)
         if dx < bestd and dy < 20 then best, bestd = name, dx end
       end
       if not best and mx > tx(d.b) and mx < tx(d.c) and math.abs(my - gy(gtop)) < 8 then best = "level" end
+      if not best and math.abs(mx - tx(reaper.GetCursorPosition())) < 5 then best = "cursor" end
+      M.dragging = best or "new"
+      M.press_t = xt(mx)
       M.orig = { a = d.a, b = d.b, c = d.c, d = d.d, level_db = d.level_db }
     end
-    if not best and math.abs(mx - tx(reaper.GetCursorPosition())) < 5 then best = "cursor" end
-    M.dragging = best or "region"
-    M.press_t, M.press_x, M.region = xt(mx), mx, nil
-  end
-  if active and M.dragging then
-    local mx, my = ImGui.GetMousePos(ctx)
-    local t = xt(math.max(x0, math.min(x0 + w, mx)))
-    if p.snap then t = reaper.SnapToGrid(0, t) end
-    if M.dragging == "region" then
-      local s = p.snap and reaper.SnapToGrid(0, M.press_t) or M.press_t
-      local a, b = math.min(s, t), math.max(s, t)
-      -- a plain click (moved less than 3 pixels) selects nothing
-      M.region = (math.abs(mx - M.press_x) >= 3 and b > a) and { a, b } or nil
-      ImGui.SetMouseCursor(ctx, ImGui.MouseCursor_ResizeEW)
-    elseif M.dragging == "cursor" then
-      if playing then M.cursor_preview = t else reaper.SetEditCurPos(t, false, false) end
-      ImGui.SetMouseCursor(ctx, ImGui.MouseCursor_ResizeEW)
-    elseif d and M.orig then
+    if active and M.dragging then
+      local mx, my = ImGui.GetMousePos(ctx)
+      local t = xt(math.max(x0, math.min(x0 + w, mx)))
+      if p.snap then t = reaper.SnapToGrid(0, t) end
       local o = M.orig
       local fin, tail = o.b - o.a, o.d - o.c
       if M.dragging == "a" then
@@ -357,15 +329,19 @@ function M.draw(p)
           local gain = reaper.ScaleFromEnvelopeMode(mode, math.max(0, math.min(rmax, r0 + (M.grab.my - my) / h * rmax)))
           q.r = gain / gtop
         end
+      elseif M.dragging == "cursor" then
+        if playing then M.cursor_preview = t else reaper.SetEditCurPos(t, false, false) end
+        changed = false
+      elseif M.dragging == "new" then
+        local s = p.snap and reaper.SnapToGrid(0, M.press_t) or M.press_t
+        local a, c = math.min(s, t), math.max(s, t)
+        if c - a > 0.01 then d.a, d.b, d.c, d.d = a, math.min(a + fin, c), c, c + tail end
       end
       changed = true
       if M.dragging == "pt" then ImGui.SetMouseCursor(ctx, ImGui.MouseCursor_ResizeAll)
       elseif M.dragging == "level" then ImGui.SetMouseCursor(ctx, ImGui.MouseCursor_ResizeNS)
       else ImGui.SetMouseCursor(ctx, ImGui.MouseCursor_ResizeEW) end
     end
-  end
-  if ImGui.IsItemDeactivated(ctx) and M.dragging == "region" then
-    M.region_done, M.region = M.region, nil
   end
   if ImGui.IsItemDeactivated(ctx) and M.dragging == "cursor" and M.cursor_preview then
     reaper.SetEditCurPos(M.cursor_preview, false, true)
