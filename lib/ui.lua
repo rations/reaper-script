@@ -140,6 +140,7 @@ local function audition(t)
     reaper.OnPlayButton()
   end
   st.last_cursor = reaper.GetCursorPosition() -- our own move: the throw editor's view stays on the throw
+  st.audition_cur = st.last_cursor           -- and stays there on stop too (see Auto-scroll)
 end
 
 -- A setting's length in seconds at time t: ms, or a note value following the tempo map.
@@ -999,8 +1000,18 @@ local function draw_wave_panel()
   --    playback starts outside the view. A word clicked elsewhere during playback stays in view until then.
   --    Less than a page before the view (e.g. the pre-roll of "Play throw") it is left to run into the view.
   --  * the edit cursor was moved outside the view (e.g. a click in REAPER's timeline).
+  --  * playback stopped (not paused): back to the edit cursor, as REAPER's arrange view does. Not after "Play
+  --    throw" (its pre-roll start is the edit cursor; the view stays on the throw being edited).
   local cur = reaper.GetCursorPosition()
+  local running = (reaper.GetPlayState() & 3) ~= 0 -- playing or paused
+  local stopped = st.was_running and not running
+  st.was_running = running
+  local after_audition = stopped and st.audition_cur and math.abs(cur - st.audition_cur) < 1e-9
+  if stopped then st.audition_cur = nil end -- the next playback from here is the user's own
   if st.cfg.autoscroll and not (Wv.dragging or st.panel_active) then
+    if stopped and not after_audition then
+      st.view0, st.view1 = Wv.follow(st.view0, st.view1, cur)
+    end
     if playing then
       local pp = reaper.GetPlayPosition()
       local inside = pp >= st.view0 and pp <= st.view1
