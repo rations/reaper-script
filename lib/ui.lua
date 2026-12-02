@@ -288,6 +288,7 @@ end
 local function draw_words()
   if not st.src then ImGui.TextWrapped(ctx, "Select a track in REAPER (or choose one above).") return end
   if #st.words == 0 then
+    st.rdrag = nil
     ImGui.TextWrapped(ctx, "No words yet for this track. Click “Transcribe” (audio) or it will list MIDI notes for MIDI tracks.")
     ImGui.Spacing(ctx)
     ImGui.TextWrapped(ctx, "You can also make a time selection in REAPER and use the buttons on the right.")
@@ -314,19 +315,45 @@ local function draw_words()
       click_word(i)
     end
     if pulsed then ImGui.PopStyleColor(ctx) end
-    -- right-click: select the word (unless it is already part of the selection) and open the throw menu
-    if ImGui.IsItemClicked(ctx, ImGui.MouseButton_Right) then
-      if not st.sel[i] then
-        st.sel = { [i] = true }
-        st.anchor = i
-        sync_time_selection()
+    -- right button: press on a word, hold and sweep over its neighbours to select them as one run;
+    -- releasing opens the Whole / End / Remove menu (see after the loop)
+    if ImGui.IsItemHovered(ctx, ImGui.HoveredFlags_AllowWhenBlockedByPopup) then
+      if ImGui.IsMouseClicked(ctx, ImGui.MouseButton_Right) then
+        st.rdrag = { anchor = i, cur = i, moved = false, keep = st.sel[i] == true }
+      elseif st.rdrag and st.rdrag.cur ~= i and ImGui.IsMouseDown(ctx, ImGui.MouseButton_Right) then
+        st.rdrag.cur, st.rdrag.moved = i, true
+        st.sel = {}
+        for k = math.min(st.rdrag.anchor, i), math.max(st.rdrag.anchor, i) do st.sel[k] = true end
+        st.anchor = st.rdrag.anchor
       end
-      ImGui.OpenPopup(ctx, "wordmenu")
     end
-    if ImGui.IsItemHovered(ctx) and not ImGui.IsPopupOpen(ctx, "wordmenu") then
+    if ImGui.IsItemHovered(ctx) and not st.rdrag and not ImGui.IsPopupOpen(ctx, "wordmenu") then
       local tip = string.format("%s – %s", fmt_time(w.t0), fmt_time(w.t1))
       if pulsed then tip = tip .. "\nSend open on: " .. table.concat(pulsed, ", ") end
-      ImGui.SetTooltip(ctx, tip .. "\nRight-click: Whole / End / Remove")
+      ImGui.SetTooltip(ctx, tip .. "\nRight-click: Whole / End / Remove\n(hold the right button and sweep to take neighbouring words)")
+    end
+  end
+  if st.rdrag then
+    if ImGui.IsMouseDown(ctx, ImGui.MouseButton_Right) then
+      -- sweeping past the top or bottom edge scrolls the word list
+      local _, wy = ImGui.GetWindowPos(ctx)
+      local _, wh = ImGui.GetWindowSize(ctx)
+      local _, my = ImGui.GetMousePos(ctx)
+      local step = 0
+      if my < wy + 12 then step = -math.min(20, (wy + 12 - my) * 0.5)
+      elseif my > wy + wh - 12 then step = math.min(20, (my - (wy + wh - 12)) * 0.5) end
+      if step ~= 0 then
+        ImGui.SetScrollY(ctx, math.max(0, math.min(ImGui.GetScrollMaxY(ctx), ImGui.GetScrollY(ctx) + step)))
+      end
+    else
+      -- released: a plain right-click on a word outside the selection selects just that word
+      if not st.rdrag.moved and not st.rdrag.keep then
+        st.sel = { [st.rdrag.anchor] = true }
+        st.anchor = st.rdrag.anchor
+      end
+      st.rdrag = nil
+      sync_time_selection()
+      ImGui.OpenPopup(ctx, "wordmenu")
     end
   end
   draw_word_menu()
