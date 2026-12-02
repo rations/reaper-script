@@ -1,17 +1,23 @@
--- VocalFX: remember every applied throw, so it can be loaded back into the throw editor and edited again.
+-- VocalFX: remember every throw written to a send envelope, so it can be loaded back into the throw editor.
 --
 -- Stored in the project (SetProjExtState), one JSON list per source track + return track (by GUID, so it survives
--- reordering tracks and sends): { {a=, b=, c=, d=, level_db=, in_shape=, out_shape=, pts={...}, fp={...}}, ... }
--- a..d / level / shapes / pts are the throw editor's draft (see wave.lua, fades.lua).
--- fp ("fingerprint") = the send envelope's values at FP_N times across the throw, read right after writing it.
--- A throw only counts as "still there" while the envelope gives the same values; anything else that changed it
--- (Undo, Remove, a newer overlapping throw, editing points in REAPER) makes it stale and it is dropped.
+-- reordering tracks and sends), oldest first:
+--   { {a=, b=, c=, d=, level_db=, in_shape=, out_shape=, pts={...}, sel={t0, t1}, fp={...}}, ... }
+-- a..d / level / shapes / pts are the throw editor's draft (see wave.lua, fades.lua); sel = the words / time
+-- selection the throw was made for. fp ("fingerprint") = the send envelope's values at FP_N times across the
+-- throw, read right after writing it.
+-- A throw counts as "in the envelope" while the envelope still gives those values. Older versions are kept (up to
+-- MAX per return), so after Undo/Redo the version that is back in the envelope is found again.
+-- Values are compared as gain with a tolerance: restoring an envelope from its state chunk (live preview) rounds
+-- times and gains to 8 decimals (seen on REAPER 7.61), which must not count as a change.
 
 local json = require("json")
 
 local M = {}
 local EXT = "VocalFX"
 local FP_N = 24
+local MAX = 80          -- records kept per source + return
+local TOL = 1e-4        -- gain tolerance: 1e-4 absolute (-80 dB) + 1e-4 relative
 
 local function key(src, dest)
   return "throws:" .. reaper.GetTrackGUID(src) .. ":" .. reaper.GetTrackGUID(dest)
@@ -39,11 +45,14 @@ local function fingerprint(env, a, d)
   return fp
 end
 
-local function still_there(env, rec)
+local function in_envelope(env, rec)
   if not env or type(rec.fp) ~= "table" or #rec.fp ~= FP_N then return false end
+  local mode = reaper.GetEnvelopeScalingMode(env)
   local now = fingerprint(env, rec.a, rec.d)
   for k = 1, FP_N do
-    if math.abs(now[k] - rec.fp[k]) > 1e-6 * math.max(1, math.abs(rec.fp[k])) then return false end
+    local g0 = reaper.ScaleFromEnvelopeMode(mode, rec.fp[k])
+    local g1 = reaper.ScaleFromEnvelopeMode(mode, now[k])
+    if math.abs(g1 - g0) > TOL + TOL * math.abs(g0) then return false end
   end
   return true
 end
@@ -53,34 +62,57 @@ local function copy(t)
   local pts = {}
   for _, q in ipairs(t.pts or {}) do pts[#pts + 1] = { sec = q.sec, x = q.x, r = q.r } end
   return { a = t.a, b = t.b, c = t.c, d = t.d, level_db = t.level_db, in_shape = t.in_shape, out_shape = t.out_shape,
-    pts = pts }
+    pts = pts, sel = t.sel and { t.sel[1], t.sel[2] } or nil }
 end
 M.copy = copy
 
--- After writing to (or removing from) a send envelope: drop throws that are no longer there, add the new ones
--- (`throws` = list of draft-like tables; may be empty).
-function M.record(src, dest, env, throws)
-  if not src or not dest then return end
-  local keep = {}
-  for _, rec in ipairs(load(src, dest)) do
-    if still_there(env, rec) then keep[#keep + 1] = rec end
+local function same_throw(r, t)
+  if math.abs(r.a - t.a) > 1e-9 or math.abs(r.b - t.b) > 1e-9 or math.abs(r.c - t.c) > 1e-9
+    or math.abs(r.d - t.d) > 1e-9 or math.abs(r.level_db - t.level_db) > 1e-9
+    or r.in_shape ~= t.in_shape or r.out_shape ~= t.out_shape or #(r.pts or {}) ~= #(t.pts or {}) then return false end
+  for i, q in ipairs(r.pts or {}) do
+    local p = t.pts[i]
+    if q.sec ~= p.sec or math.abs(q.x - p.x) > 1e-9 or math.abs(q.r - p.r) > 1e-9 then return false end
   end
-  for _, t in ipairs(throws or {}) do
-    local rec = copy(t)
-    rec.fp = fingerprint(env, t.a, t.d)
-    keep[#keep + 1] = rec
-  end
-  save(src, dest, keep)
+  return true
 end
 
--- The applied throw on this return whose open part (start A to end C, not the tail) overlaps t0..t1 the most and
--- is still there, as an editable copy, or nil. (A tail running over the next word does not claim that word.)
+M.same = same_throw
+
+-- After writing to a send envelope: add the new throws (`throws` = draft-like tables, each may carry sel).
+-- An identical earlier record is replaced; beyond MAX, the oldest records no longer in the envelope go first.
+function M.record(src, dest, env, throws)
+  if not src or not dest or not env then return end
+  local list = load(src, dest)
+  for _, t in ipairs(throws or {}) do
+    for i = #list, 1, -1 do if same_throw(list[i], t) then table.remove(list, i) end end
+    local rec = copy(t)
+    rec.fp = fingerprint(env, t.a, t.d)
+    list[#list + 1] = rec
+  end
+  local i = 1
+  while #list > MAX and i <= #list do
+    if not in_envelope(env, list[i]) then table.remove(list, i) else i = i + 1 end
+  end
+  while #list > MAX do table.remove(list, 1) end
+  save(src, dest, list)
+end
+
+-- The throw for target t0..t1 that is in the envelope now, as an editable copy, or nil:
+-- one made for exactly this target first, else the one whose open part (A to C, not the tail) overlaps it most.
+-- Newer records win ties. (A tail running over the next word does not claim that word.)
 function M.find(src, dest, env, t0, t1)
   if not src or not dest or not env then return nil end
-  local best, best_ov
+  local best, best_score
   for _, rec in ipairs(load(src, dest)) do
-    local ov = math.min(rec.c, t1) - math.max(rec.a, t0)
-    if ov > 0 and (not best_ov or ov > best_ov) and still_there(env, rec) then best, best_ov = rec, ov end
+    local score
+    if rec.sel and math.abs(rec.sel[1] - t0) < 1e-6 and math.abs(rec.sel[2] - t1) < 1e-6 then
+      score = math.huge
+    else
+      local ov = math.min(rec.c, t1) - math.max(rec.a, t0)
+      if ov > 0 then score = ov end
+    end
+    if score and (not best_score or score >= best_score) and in_envelope(env, rec) then best, best_score = rec, score end
   end
   return best and copy(best) or nil
 end

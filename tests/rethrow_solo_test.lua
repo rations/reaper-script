@@ -54,9 +54,8 @@ check(f2 ~= nil and math.abs(f2.d - (T0 + 1.0)) < 1e-9, "edited version is the o
 -- 3) removed in REAPER -> stale -> dropped
 S.apply(src, i1, "d1", { { t0 = T0, t1 = T0 + 1.0 } }, "remove", 1, ramp, "test remove")
 check(Th.find(src, d1, env, T0 + 0.2, T0 + 0.4) == nil, "after Remove the stored throw is no longer offered")
-Th.record(src, d1, env, {}) -- drops it from the project too
-local _, left = reaper.GetProjExtState(0, "VocalFX", "throws:" .. reaper.GetTrackGUID(src) .. ":" .. reaper.GetTrackGUID(d1))
-check(left == "", "stale throw removed from the project data")
+Th.record(src, d1, env, {})
+check(Th.find(src, d1, env, T0 + 0.2, T0 + 0.4) == nil, "removed throw stays history only (kept for Undo, not offered)")
 
 -- 4) solo / unsolo (send 3 was muted by the user before)
 reaper.SetTrackSendInfo_Value(src, 0, i3, "B_MUTE", 1)
