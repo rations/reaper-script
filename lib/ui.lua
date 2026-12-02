@@ -290,7 +290,10 @@ local function draw_settings()
 end
 
 ---------------------------------------------------------------- words (left)
-local function click_word(i)
+-- A click on word i (in the lyrics, or on its name in the throw editor): select it; Shift = the run from the last
+-- clicked word, Cmd/Ctrl = add / take away. A plain click on the only selected word deselects it, except with
+-- `keep` (the throw editor: a double-click there must not end up deselecting).
+local function click_word(i, keep)
   local mods = ImGui.GetKeyMods(ctx)
   if (mods & ImGui.Mod_Shift) ~= 0 and st.anchor then
     st.sel = {}
@@ -300,7 +303,7 @@ local function click_word(i)
     st.sel[i] = (not st.sel[i]) or nil
     st.anchor = i
   else
-    if st.sel[i] and sel_count() == 1 then st.sel = {} else st.sel = { [i] = true } end
+    if st.sel[i] and sel_count() == 1 and not keep then st.sel = {} else st.sel = { [i] = true } end
     st.anchor = i
   end
   sync_time_selection()
@@ -357,6 +360,10 @@ local function draw_words()
     if pulsed then ImGui.PushStyleColor(ctx, ImGui.Col_Text, COL_PULSED) end
     if ImGui.Selectable(ctx, w.text .. "##w" .. i, st.sel[i] == true, ImGui.SelectableFlags_None, width, 0) then
       click_word(i)
+    end
+    if st.scroll_to_word == i then -- selected in the throw editor: bring it into view here too (if it is not)
+      if not ImGui.IsItemVisible(ctx) then ImGui.SetScrollHereY(ctx, 0.5) end
+      st.scroll_to_word = nil
     end
     if pulsed then ImGui.PopStyleColor(ctx) end
     -- right button: press on a word, hold and sweep over its neighbours to select them as one run;
@@ -1100,6 +1107,19 @@ local function draw_wave_panel()
   if Wv.sel_drag then reaper.GetSet_LoopTimeRange(true, false, Wv.sel_drag[1], Wv.sel_drag[2], false) end
   -- hand scroll in the ruler: the waveform moves with the mouse
   if Wv.pan_view then st.view0, st.view1 = Wv.pan_view[1], Wv.pan_view[2] Wv.pan_view = nil end
+  -- a word's name clicked in the waveform: select it, as a click in the lyrics does; the view stays
+  if Wv.word_click then
+    local i = Wv.word_click
+    Wv.word_click = nil
+    if st.words[i] then
+      click_word(i, true)
+      st.scroll_to_word = i
+      st.keep_view = true
+      st.draft_sig, st.draft_tsig = draft_signature()
+      reset_draft()
+      return
+    end
+  end
   -- right-click > Delete throw in the waveform
   if Wv.delete then
     local r = Wv.delete

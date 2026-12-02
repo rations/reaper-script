@@ -113,7 +113,9 @@ end
         waveform draws it, which writes it) }
   Outputs for the caller: M.rdrag (ruler being dragged), M.sel_drag / M.sel_done (time selection from the ruler),
   M.pan_view = {v0, v1} (hand scroll in the ruler; the caller takes it as its view and clears it),
-  M.delete = the draft or one of p.throws, chosen with right-click > Delete throw (the caller deletes it).
+  M.delete = the draft or one of p.throws, chosen with right-click > Delete throw (the caller deletes it),
+  M.word_click = index into p.words of a word whose name (top strip of the waveform) was clicked (the caller
+  selects it, as a click in the lyrics does).
   Returns true if the draft changed. ]]
 function M.draw(p)
   local ImGui, ctx = p.ImGui, p.ctx
@@ -253,12 +255,29 @@ function M.draw(p)
     end
   end
   ImGui.DrawList_AddText(dl, x0 + w - 30, y0 + h - 14, 0xFFFFFF60, "-inf")
-  -- word boundaries and labels
-  for _, wd in ipairs(p.words or {}) do
+  -- word boundaries and labels; a click on a word's name (the top strip) selects that word
+  local WORD_STRIP = 16
+  local function word_at(mx, my)
+    if my < y0 or my > y0 + WORD_STRIP or mx < x0 or mx > x0 + w then return nil end
+    local t = xt(mx)
+    for i, wd in ipairs(p.words or {}) do -- the name itself (it can run past a short word's end)
+      local xa = tx(wd.t0)
+      if mx >= xa and mx <= xa + 6 + ImGui.CalcTextSize(ctx, wd.text) then return i end
+    end
+    for i, wd in ipairs(p.words or {}) do if t >= wd.t0 and t <= wd.t1 then return i end end
+    return nil
+  end
+  local word_hover = (hovered and not active and not ImGui.IsPopupOpen(ctx, "throwmenu"))
+    and word_at(ImGui.GetMousePos(ctx)) or nil
+  for i, wd in ipairs(p.words or {}) do
     if wd.t1 > v0 and wd.t0 < v1 then
       local xa = tx(wd.t0)
       ImGui.DrawList_AddLine(dl, xa, y0, xa, y0 + h, 0xFFFFFF30, 1)
-      ImGui.DrawList_AddText(dl, xa + 3, y0 + 2, 0xD0D0D0FF, wd.text)
+      if i == word_hover then
+        local tw, th = ImGui.CalcTextSize(ctx, wd.text)
+        ImGui.DrawList_AddRectFilled(dl, xa + 1, y0 + 1, xa + 5 + tw, y0 + 3 + th, 0x3C6496FF)
+      end
+      ImGui.DrawList_AddText(dl, xa + 3, y0 + 2, (i == word_hover) and 0xFFFFFFFF or 0xD0D0D0FF, wd.text)
     end
   end
   -- grid lines (quarter notes) for orientation
@@ -383,6 +402,8 @@ function M.draw(p)
         changed, rc_point = true, true
       elseif i and not active then
         ImGui.SetTooltip(ctx, "Drag to move this point.\nDouble-click or right-click to delete it.")
+      elseif word_hover and not active then
+        ImGui.SetTooltip(ctx, "Click to select this word (as in the lyrics)")
       elseif hot and not active then
         ImGui.SetTooltip(ctx, "Click to edit this throw\nRight-click: delete it")
       elseif hidden and not active and not menu_open then
@@ -406,6 +427,10 @@ function M.draw(p)
       if not best and not hidden and mx > tx(d.b) and mx < tx(d.c) and math.abs(my - gy(gtop)) < 8 then best = "level" end
       if not best and math.abs(mx - tx(reaper.GetCursorPosition())) < 5 then best = "cursor" end
       if not best and hot then best, M.pick_cand = "pick", hot end
+      if not best then
+        local wi = word_at(mx, my)
+        if wi then best, M.word_cand = "word", wi end
+      end
       M.dragging = best or "new"
       M.press_t, M.press_x = xt(mx), mx
       M.orig = { a = d.a, b = d.b, c = d.c, d = d.d, level_db = d.level_db }
@@ -449,8 +474,8 @@ function M.draw(p)
       elseif M.dragging == "cursor" then
         if playing then M.cursor_preview = t else reaper.SetEditCurPos(t, false, false) end
         changed = false
-      elseif M.dragging == "pick" then -- a click picks the throw; moving turns it into a drag on empty waveform
-        if math.abs(mx - M.press_x) >= 3 then M.dragging = "new" end
+      elseif M.dragging == "pick" or M.dragging == "word" then -- a click picks the throw / selects the word;
+        if math.abs(mx - M.press_x) >= 3 then M.dragging = "new" end         -- moving draws a throw instead
       end
       if M.dragging == "new" then
         local s = p.snap and reaper.SnapToGrid(0, M.press_t) or M.press_t
@@ -463,7 +488,11 @@ function M.draw(p)
       else ImGui.SetMouseCursor(ctx, ImGui.MouseCursor_ResizeEW) end
     end
   end
-  if not d and hovered and hot and not active then ImGui.SetTooltip(ctx, "Click to edit this throw\nRight-click: delete it") end
+  if not d and hovered and word_hover and not active then
+    ImGui.SetTooltip(ctx, "Click to select this word (as in the lyrics)")
+  elseif not d and hovered and hot and not active then
+    ImGui.SetTooltip(ctx, "Click to edit this throw\nRight-click: delete it")
+  end
   -- right-click on a throw (the one being edited, or another one on this return): a menu to delete it.
   -- A right-click on a point deletes the point instead (above).
   if hovered and not active and ImGui.IsMouseClicked(ctx, 1) then
@@ -483,11 +512,18 @@ function M.draw(p)
     if ImGui.MenuItem(ctx, "Delete throw") then M.delete = M.menu_target end
     ImGui.EndPopup(ctx)
   end
-  if not d and activated and hot then M.dragging, M.pick_cand, M.press_x = "pick", hot, ImGui.GetMousePos(ctx) end
-  if not d and active and M.dragging == "pick" and math.abs(ImGui.GetMousePos(ctx) - M.press_x) >= 3 then
+  if not d and activated then
+    local mx, my = ImGui.GetMousePos(ctx)
+    local wi = word_at(mx, my)
+    if wi then M.dragging, M.word_cand, M.press_x = "word", wi, mx
+    elseif hot then M.dragging, M.pick_cand, M.press_x = "pick", hot, mx end
+  end
+  if not d and active and (M.dragging == "pick" or M.dragging == "word")
+    and math.abs(ImGui.GetMousePos(ctx) - M.press_x) >= 3 then
     M.dragging = "none"
   end
   if ImGui.IsItemDeactivated(ctx) and M.dragging == "pick" then M.pick = M.pick_cand end
+  if ImGui.IsItemDeactivated(ctx) and M.dragging == "word" then M.word_click = M.word_cand end
   if ImGui.IsItemDeactivated(ctx) and M.dragging == "cursor" and M.cursor_preview then
     reaper.SetEditCurPos(M.cursor_preview, false, true)
     M.cursor_preview = nil
