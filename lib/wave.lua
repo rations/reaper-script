@@ -18,7 +18,11 @@ local M = {}
 -- (ScaleToEnvelopeMode with the send envelope's scaling mode: fader scaling for send volume), from -inf at the
 -- bottom to the volume envelope range's top (p.top_db) at the top. Measured on REAPER 7.61 (fader scaling):
 -- -inf = 0, -60 dB = 79.5, -24 dB = 313.3, -6 dB = 592.8, 0 dB = 716.2, +6 dB = 852.3, +12 dB = 1000.
-local DB_MIN, DB_MAX = -30, 6 -- level handle range (same as the Send level slider)
+-- Level handle range: down to the bottom of the lane. The bottom is kept at -150 dB (shown as -inf) rather than
+-- true silence, so the user's points (stored relative to the level) keep their shape when it is raised again.
+local DB_MIN, DB_MAX = -150, 6
+M.DB_MIN = DB_MIN
+function M.fmt_db(db) return db <= DB_MIN + 0.01 and "-inf" or string.format("%.1f", db) end
 local GRID_DB = { 12, 6, 0, -6, -12, -18, -24, -36, -48, -60, -90 }
 
 local peaks = { key = nil, mins = {}, maxs = {} }

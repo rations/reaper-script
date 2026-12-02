@@ -803,8 +803,8 @@ local function draw_wave_panel()
     end
     ImGui.SameLine(ctx)
   end
-  ImGui.TextDisabled(ctx, string.format("start %s · open %.0f ms · until %s · tail %.0f ms (%.2f beats) · level %.1f dB",
-    fmt_time(d.a), (d.c - d.a) * 1000, fmt_time(d.c), (d.d - d.c) * 1000, Tm.qn_between(d.c, d.d), d.level_db))
+  ImGui.TextDisabled(ctx, string.format("start %s · open %.0f ms · until %s · tail %.0f ms (%.2f beats) · level %s dB",
+    fmt_time(d.a), (d.c - d.a) * 1000, fmt_time(d.c), (d.d - d.c) * 1000, Tm.qn_between(d.c, d.d), Wv.fmt_db(d.level_db)))
   local env = s and S.peek_env(st.src, s.idx) or nil
   local top_db, unknown_range = env_top_db()
   if unknown_range then
