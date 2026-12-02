@@ -117,4 +117,23 @@ function M.find(src, dest, env, t0, t1)
   return best and copy(best) or nil
 end
 
+-- The throws in the envelope now whose A..D overlaps v0..v1 (newest first, one per word / time selection), as
+-- editable copies: the throws that can be clicked in the throw editor's waveform.
+function M.list(src, dest, env, v0, v1)
+  if not src or not dest or not env then return {} end
+  local out, seen = {}, {}
+  local list = load(src, dest)
+  for i = #list, 1, -1 do
+    local r = list[i]
+    if r.d >= v0 and r.a <= v1 then
+      local k = r.sel and string.format("%.6f-%.6f", r.sel[1], r.sel[2]) or ("#" .. i)
+      if not seen[k] and in_envelope(env, r) then
+        seen[k] = true
+        out[#out + 1] = copy(r)
+      end
+    end
+  end
+  return out
+end
+
 return M

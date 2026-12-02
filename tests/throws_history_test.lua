@@ -56,6 +56,19 @@ reaper.Undo_DoRedo2(0)
 local f3 = Th.find(src, d1, env(), T0, T0 + 0.6)
 check(f3 ~= nil and math.abs(f3.level_db + 3) < 1e-9, "after Redo, the edited version is found again")
 
+-- the throws that can be clicked in the waveform: one per word, only the version in the envelope
+local all = Th.list(src, d1, env(), T0 - 1, T0 + 20)
+local n_a, n_b, n_c, a_level = 0, 0, 0
+for _, r in ipairs(all) do
+  if math.abs(r.a - T0) < 1e-9 then n_a, a_level = n_a + 1, r.level_db end
+  if math.abs(r.a - T0 - 5) < 1e-9 then n_b = n_b + 1 end
+  if math.abs(r.a - T0 - 15) < 1e-9 then n_c = n_c + 1 end
+end
+check(#all == 3 and n_a == 1 and n_b == 1 and n_c == 1, "list: A, B and C once each (" .. #all .. " listed)")
+check(a_level and math.abs(a_level + 3) < 1e-9, "list: A is the edited version (the one in the envelope)")
+local some = Th.list(src, d1, env(), T0 + 4, T0 + 7)
+check(#some == 1 and math.abs(some[1].a - T0 - 5) < 1e-9, "list: only the throws overlapping the view (B)")
+
 reaper.Undo_BeginBlock()
 reaper.DeleteTrack(d1) reaper.DeleteTrack(src)
 reaper.Undo_EndBlock("VocalFX: history test (temporary tracks removed)", -1)

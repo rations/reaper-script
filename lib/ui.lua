@@ -962,13 +962,55 @@ local function draw_wave_panel()
     st.pp_was_in = pp >= st.view0 and pp <= st.view1
   end
   local ta, tb = reaper.GetSet_LoopTimeRange(false, false, 0, 0, false)
+  -- throws on this return that can be clicked in the waveform (not the one being edited); looked up again when the
+  -- view, the return or the project changes, and at least every 0.5 s
+  local others = {}
+  if s and env then
+    local key = table.concat({ tostring(st.src), s.idx, string.format("%.3f %.3f", st.view0, st.view1),
+      reaper.GetProjectStateChangeCount(0) }, "|")
+    local now = reaper.time_precise()
+    if key ~= st.vt_key or now - (st.vt_t or 0) > 0.5 then
+      st.vt_key, st.vt_t = key, now
+      st.vt_list = Th.list(st.src, s.dest, env, st.view0, st.view1)
+    end
+    for _, r in ipairs(st.vt_list or {}) do
+      local mine = d and ((r.sel and d.sel and math.abs(r.sel[1] - d.sel[1]) < 1e-6 and math.abs(r.sel[2] - d.sel[2]) < 1e-6)
+        or (d.applied and math.abs(r.a - d.applied.a) < 1e-6 and math.abs(r.d - d.applied.d) < 1e-6))
+      if not mine then others[#others + 1] = r end
+    end
+  end
   Wv.draw({ ImGui = ImGui, ctx = ctx, track = st.src, words = st.words, view0 = st.view0, view1 = st.view1,
-    draft = d, env = env, sel = tb > ta and { ta, tb } or nil, snap = st.cfg.snap, top_db = top_db,
+    draft = d, env = env, throws = others, sel = tb > ta and { ta, tb } or nil, snap = st.cfg.snap, top_db = top_db,
     height = math.max(80, select(2, ImGui.GetContentRegionAvail(ctx)) - 4) })
   -- the ruler's tabs set REAPER's time selection, live while dragging (the loop points follow it when REAPER's
   -- "loop points linked to time selection" is on, as by default). Words no longer matching it are deselected
   -- (M.frame), so the time selection becomes what the editor and the buttons act on.
   if Wv.sel_drag then reaper.GetSet_LoopTimeRange(true, false, Wv.sel_drag[1], Wv.sel_drag[2], false) end
+  -- a throw clicked in the waveform: its words (or its time selection) become the target, so it is loaded here
+  if Wv.pick then
+    local r = Wv.pick
+    Wv.pick = nil
+    local sa, sb = (r.sel and r.sel[1]) or r.a, (r.sel and r.sel[2]) or r.c
+    st.sel, st.anchor = {}, nil
+    for i, w in ipairs(st.words) do -- the run of words the throw was made for, if it was made for words
+      if math.abs(w.t0 - sa) < 1e-6 then
+        for j = i, #st.words do
+          if math.abs(st.words[j].t1 - sb) < 1e-6 then
+            for k = i, j do st.sel[k] = true end
+            st.anchor = i
+            break
+          end
+          if st.words[j].t1 > sb then break end
+        end
+        break
+      end
+    end
+    reaper.GetSet_LoopTimeRange(true, false, sa, sb, false)
+    st.keep_view = true
+    st.draft_sig, st.draft_tsig = draft_signature()
+    reset_draft()
+    return -- the loaded throw is taken as it is next frame (nothing is written)
+  end
   if Wv.sel_done then
     local r = Wv.sel_done
     Wv.sel_done = nil

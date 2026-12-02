@@ -258,6 +258,30 @@ function M.draw(p)
       px, py = x0 + c, yy
     end
   end
+  -- other throws on this return (p.throws, not the one being edited): hover one on the envelope line to light it
+  -- up, click it to edit it (M.pick, read by the caller)
+  local hot = (M.dragging == "pick") and M.pick_cand or nil
+  if not hot and hovered and (activated or not active) and p.throws and p.env then
+    local mx, my = ImGui.GetMousePos(ctx)
+    local t = xt(mx)
+    local _, raw = reaper.Envelope_Evaluate(p.env, t, 48000, 1)
+    if math.abs(my - gy(reaper.ScaleFromEnvelopeMode(reaper.GetEnvelopeScalingMode(p.env), raw))) < 10 then
+      for _, r in ipairs(p.throws) do
+        if t >= r.a and t <= r.d then hot = r break end
+      end
+    end
+  end
+  if hot and p.env then
+    local emode = reaper.GetEnvelopeScalingMode(p.env)
+    local ca, cb = math.max(0, math.floor(tx(hot.a) - x0)), math.min(cols, math.ceil(tx(hot.d) - x0))
+    local px, py
+    for c = ca, cb do
+      local _, raw = reaper.Envelope_Evaluate(p.env, xt(x0 + c), 48000, 1)
+      local yy = gy(reaper.ScaleFromEnvelopeMode(emode, raw))
+      if px then ImGui.DrawList_AddLine(dl, px, py, x0 + c, yy, 0xFFD890FF, 2.5) end
+      px, py = x0 + c, yy
+    end
+  end
   -- draft throw (bright) with handles
   local changed = false
   local d = p.draft
@@ -331,6 +355,8 @@ function M.draw(p)
         changed = true
       elseif i and not active then
         ImGui.SetTooltip(ctx, "Drag to move this point.\nDouble-click or right-click to delete it.")
+      elseif hot and not active then
+        ImGui.SetTooltip(ctx, "Click to edit this throw")
       end
     end
     -- start dragging
@@ -349,8 +375,9 @@ function M.draw(p)
       end
       if not best and mx > tx(d.b) and mx < tx(d.c) and math.abs(my - gy(gtop)) < 8 then best = "level" end
       if not best and math.abs(mx - tx(reaper.GetCursorPosition())) < 5 then best = "cursor" end
+      if not best and hot then best, M.pick_cand = "pick", hot end
       M.dragging = best or "new"
-      M.press_t = xt(mx)
+      M.press_t, M.press_x = xt(mx), mx
       M.orig = { a = d.a, b = d.b, c = d.c, d = d.d, level_db = d.level_db }
     end
     if active and M.dragging then
@@ -392,7 +419,10 @@ function M.draw(p)
       elseif M.dragging == "cursor" then
         if playing then M.cursor_preview = t else reaper.SetEditCurPos(t, false, false) end
         changed = false
-      elseif M.dragging == "new" then
+      elseif M.dragging == "pick" then -- a click picks the throw; moving turns it into a drag on empty waveform
+        if math.abs(mx - M.press_x) >= 3 then M.dragging = "new" end
+      end
+      if M.dragging == "new" then
         local s = p.snap and reaper.SnapToGrid(0, M.press_t) or M.press_t
         local a, c = math.min(s, t), math.max(s, t)
         if c - a > 0.01 then d.a, d.b, d.c, d.d = a, math.min(a + fin, c), c, c + tail end
@@ -403,6 +433,12 @@ function M.draw(p)
       else ImGui.SetMouseCursor(ctx, ImGui.MouseCursor_ResizeEW) end
     end
   end
+  if not d and hovered and hot and not active then ImGui.SetTooltip(ctx, "Click to edit this throw") end
+  if not d and activated and hot then M.dragging, M.pick_cand, M.press_x = "pick", hot, ImGui.GetMousePos(ctx) end
+  if not d and active and M.dragging == "pick" and math.abs(ImGui.GetMousePos(ctx) - M.press_x) >= 3 then
+    M.dragging = "none"
+  end
+  if ImGui.IsItemDeactivated(ctx) and M.dragging == "pick" then M.pick = M.pick_cand end
   if ImGui.IsItemDeactivated(ctx) and M.dragging == "cursor" and M.cursor_preview then
     reaper.SetEditCurPos(M.cursor_preview, false, true)
     M.cursor_preview = nil
