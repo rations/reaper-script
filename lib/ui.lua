@@ -10,6 +10,7 @@ local Wv = require("wave")
 local Fd = require("fades")
 local Th = require("throws")
 local Pv = require("preview")
+local Dv = require("draftvals")
 
 local M = {}
 
@@ -35,6 +36,8 @@ local st = {
   cfg = {},
   draft = nil,          -- throw being shaped in the waveform editor: {a, b, c, d, level_db}
   draft_sig = nil,      -- what the draft was made from (target + settings); a change resets it
+  draft_tsig = nil,     -- the target part of draft_sig (a loaded throw is only reloaded when the target changes)
+  panel_active = false, -- a "This throw" slider on the right is being dragged (heard live, written on release)
   draft_mode = "whole", -- "whole" or "end"
   view0 = 0, view1 = 1, -- waveform editor time range
   wave_send = nil,      -- send index the editor applies to
@@ -177,7 +180,7 @@ local function do_apply(s, mode)
       end
     end
     Th.record(st.src, s.dest, S.peek_env(st.src, s.idx), recs)
-    st.draft_sig = nil -- the throw editor reloads (shows the throw just written)
+    st.draft_sig, st.draft_tsig = nil, nil -- the throw editor reloads (shows the throw just written)
     if mode ~= "remove" and st.cfg.audition then audition(out[1].t0) end
   else
     st.msg = "Could not get the send's volume envelope."
@@ -532,6 +535,89 @@ local function toggle_solo(s)
   if not again then st.solo = { src = st.src, dest = s.dest, label = s.label, saved = S.solo_send(st.src, s.dest) } end
 end
 
+local function find_send(idx)
+  for _, s in ipairs(st.sends) do if s.idx == idx then return s end end
+  return st.sends[1]
+end
+
+-- "This throw": the throw in the throw editor, as values. Changing one changes that throw (heard while dragging,
+-- written on release, one undo step each), exactly like dragging its handle in the editor.
+local function draw_this_throw()
+  local d = st.draft
+  if not d then
+    ImGui.TextWrapped(ctx, "No throw in the throw editor. Select a word, a run of words or a time selection.")
+    return false
+  end
+  local s = find_send(st.wave_send)
+  if d.loaded then
+    ImGui.TextColored(ctx, COL_PULSED, string.format("Throw on %s", s and s.label or "?"))
+  else
+    ImGui.TextDisabled(ctx, string.format("New throw on %s: not written yet (any change here writes it)",
+      s and s.label or "?"))
+  end
+  local vals = Dv.values(d)
+  local act = false
+  local function done_item(tip)
+    act = act or ImGui.IsItemActive(ctx)
+    if tip and ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, tip) end
+  end
+  -- level: the slider's bottom (-60) is -inf, as in the editor; a lower level set in the editor is shown as it is
+  local LV = -60
+  local lv = vals.level_db
+  ImGui.SetNextItemWidth(ctx, 140)
+  local rv, v = ImGui.SliderDouble(ctx, "Send level (dB)##t", math.max(lv, LV), LV, 6,
+    lv > LV and "%.1f" or Wv.fmt_db(lv), ImGui.SliderFlags_AlwaysClamp)
+  if rv then Dv.set(d, "level_db", v <= LV + 1e-6 and Dv.DB_MIN or v) end
+  done_item("Level of this throw (bottom = -inf). Same as dragging the orange level line.")
+  local function ms(label, key, lo, hi, tip)
+    local cur = vals[key]
+    ImGui.SetNextItemWidth(ctx, 140)
+    local r, nv = ImGui.SliderDouble(ctx, label .. "##t", cur, math.min(lo, cur), math.max(hi, cur), "%.0f")
+    if r then Dv.set(d, key, nv) end
+    done_item(tip)
+  end
+  ms("Start (ms before word end)", "end_ms", 0, 1000,
+    "Where the throw starts, counted back from the end of the word (or time selection). Same as handle A.")
+  ms("Hold after word (ms)", "hold_ms", math.min(0, Dv.hold_min_ms(d)), 2000,
+    "How long the throw stays open after the word ends (negative = closes before). Same as handle C.")
+  ms("Fade in (ms)", "fade_in_ms", 0, 1000, "The throw rises over this time. Same as handle B.")
+  ImGui.SameLine(ctx)
+  shape_picker("fade_in_shape", true, d)
+  ms("Tail / fade out (ms)", "tail_ms", 0, 4000, "The throw falls to silence over this time. Same as handle D.")
+  ImGui.SameLine(ctx)
+  shape_picker("fade_out_shape", false, d)
+  if ImGui.Button(ctx, "Use as defaults") then
+    st.cfg.level_db = math.max(-60, d.level_db)
+    st.cfg.end_ms = math.max(0, vals.end_ms)
+    st.cfg.hold_ms = math.max(0, vals.hold_ms)
+    st.cfg.fade_in_ms, st.cfg.fade_out_ms = vals.fade_in_ms, vals.tail_ms
+    st.cfg.end_note, st.cfg.hold_note, st.cfg.fade_in_note, st.cfg.fade_out_note = "ms", "ms", "ms", "ms"
+    st.cfg.fade_in_shape, st.cfg.fade_out_shape = d.in_shape, d.out_shape
+    for _, k in ipairs({ "level_db", "end_ms", "hold_ms", "fade_in_ms", "fade_out_ms", "end_note", "hold_note",
+      "fade_in_note", "fade_out_note", "fade_in_shape", "fade_out_shape" }) do C.set(k, st.cfg[k]) end
+    st.msg = "Defaults for new throws set from this throw"
+  end
+  if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "New throws will start like this one.") end
+  return act
+end
+
+local function draw_defaults()
+  local rv, v
+  ImGui.TextDisabled(ctx, "New throws (and Whole / End) start from these.")
+  ImGui.SetNextItemWidth(ctx, 140)
+  rv, v = ImGui.SliderDouble(ctx, "Send level (dB)", st.cfg.level_db, -60, 6, "%.1f")
+  if rv then st.cfg.level_db = v C.set("level_db", v) end
+  len_row("End length", "end", 1000, "Whole uses the whole word; End uses only its last part.")
+  len_row("Hold after word", "hold", 2000, "Keep the send open this long after the word ends.")
+  len_row("Fade in", "fade_in", 1000, "The throw rises over this time (0 = hard edge).")
+  ImGui.SameLine(ctx)
+  shape_picker("fade_in_shape", true)
+  len_row("Tail / fade out", "fade_out", 4000,
+    "After the word (and Hold), the send fades down to silence over this time\ninstead of switching off.")
+  ImGui.SameLine(ctx)
+  shape_picker("fade_out_shape", false)
+end
+
 local function draw_returns()
   local spans, kind = target_spans()
   if kind == "words" then
@@ -547,19 +633,24 @@ local function draw_returns()
   ImGui.TextDisabled(ctx, string.format("Tempo here: %.1f BPM, %d/%d", bpm, num, den))
   ImGui.Separator(ctx)
 
+  -- the throw in the editor, or the defaults for new ones (the editor's throw is shown whenever it changes)
+  local act = false
+  if ImGui.BeginTabBar(ctx, "settings_tabs") then
+    local jump = st.draft ~= nil and st.tab_for ~= st.draft_tsig -- a new word / time selection: show its throw
+    st.tab_for = st.draft_tsig
+    if ImGui.BeginTabItem(ctx, "This throw", nil, jump and ImGui.TabItemFlags_SetSelected or ImGui.TabItemFlags_None) then
+      act = draw_this_throw()
+      ImGui.EndTabItem(ctx)
+    end
+    if ImGui.BeginTabItem(ctx, "Defaults for new throws") then
+      draw_defaults()
+      ImGui.EndTabItem(ctx)
+    end
+    ImGui.EndTabBar(ctx)
+  end
+  st.panel_active = act
+  ImGui.Separator(ctx)
   local rv, v
-  ImGui.SetNextItemWidth(ctx, 140)
-  rv, v = ImGui.SliderDouble(ctx, "Send level (dB)", st.cfg.level_db, -30, 6, "%.1f")
-  if rv then st.cfg.level_db = v C.set("level_db", v) end
-  len_row("End length", "end", 1000, "Whole uses the whole word; End uses only its last part.")
-  len_row("Hold after word", "hold", 2000, "Keep the send open this long after the word ends.")
-  len_row("Fade in", "fade_in", 1000, "The throw rises over this time (0 = hard edge).")
-  ImGui.SameLine(ctx)
-  shape_picker("fade_in_shape", true)
-  len_row("Tail / fade out", "fade_out", 4000,
-    "After the word (and Hold), the send fades down to silence over this time\ninstead of switching off.")
-  ImGui.SameLine(ctx)
-  shape_picker("fade_out_shape", false)
   ImGui.SetNextItemWidth(ctx, 140)
   rv, v = ImGui.SliderDouble(ctx, "Edge ramp (ms)", st.cfg.ramp_ms, 0, 20, "%.1f")
   if rv then st.cfg.ramp_ms = v C.set("ramp_ms", v) end
@@ -651,10 +742,6 @@ local function draw_returns()
 end
 
 ---------------------------------------------------------------- throw editor (waveform, bottom left)
-local function find_send(idx)
-  for _, s in ipairs(st.sends) do if s.idx == idx then return s end end
-  return st.sends[1]
-end
 
 -- Build the draft throw from the target + settings (called when either changes, or on "Reset").
 -- If the target already has a throw on the editor's return (applied earlier, still unchanged), that throw is
@@ -686,11 +773,12 @@ local function draft_signature()
   for i in pairs(st.sel) do idxs[#idxs + 1] = i end
   table.sort(idxs)
   local a, b = reaper.GetSet_LoopTimeRange(false, false, 0, 0, false)
-  local parts = { table.concat(idxs, ","), #idxs == 0 and string.format("%.4f-%.4f", a, b) or "", st.draft_mode,
-    tostring(st.src), tostring(st.wave_send) }
+  local target = table.concat({ table.concat(idxs, ","), #idxs == 0 and string.format("%.4f-%.4f", a, b) or "",
+    tostring(st.src), tostring(st.wave_send) }, "|")
+  local parts = { target, st.draft_mode }
   for _, k in ipairs({ "level_db", "end_ms", "hold_ms", "fade_in_ms", "fade_out_ms",
     "end_note", "hold_note", "fade_in_note", "fade_out_note", "fade_in_shape", "fade_out_shape" }) do parts[#parts + 1] = tostring(st.cfg[k]) end
-  return table.concat(parts, "|")
+  return table.concat(parts, "|"), target
 end
 
 -- Top of REAPER's volume envelope lanes: Preferences > Editing Behavior > Envelope Display > "Volume envelope range"
@@ -726,8 +814,15 @@ end
 
 local function draw_wave_panel()
   if not st.src then Pv.stop() return end
-  local sig = draft_signature()
-  if sig ~= st.draft_sig and not Wv.dragging then st.draft_sig = sig reset_draft() end
+  -- A new target reloads the editor. Changed defaults (right panel, "Defaults for new throws") only remake a
+  -- New throw: a throw already in the envelope keeps its own values.
+  local editing = Wv.dragging or st.panel_active
+  local sig, tsig = draft_signature()
+  if sig ~= st.draft_sig and not editing then
+    local keep = tsig == st.draft_tsig and st.draft and st.draft.loaded
+    st.draft_sig, st.draft_tsig = sig, tsig
+    if not keep then reset_draft() end
+  end
 
   ImGui.AlignTextToFramePadding(ctx)
   ImGui.Text(ctx, "Throw editor")
@@ -829,7 +924,7 @@ local function draw_wave_panel()
     local ramp = st.cfg.ramp_ms / 1000
     local key = Pv.key(d, ramp, s.idx)
     if not st.base_key then st.base_key = key end
-    if Wv.dragging then
+    if Wv.dragging or st.panel_active then -- (re-read: a drag may have started in Wv.draw this frame)
       if key ~= st.base_key or Pv.active() then Pv.update(st.src, s.idx, s.dest, d, ramp, key, 0.04) end
     elseif key ~= st.base_key then
       commit(d, s)
