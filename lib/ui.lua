@@ -116,6 +116,17 @@ local function target_spans()
   return {}, nil
 end
 
+-- Play from a little before t so the new throw can be heard (playback continues until the user stops it).
+local function audition(t)
+  local start = math.max(0, t - st.cfg.preroll_ms / 1000)
+  if (reaper.GetPlayState() & 1) == 1 then
+    reaper.SetEditCurPos(start, false, true) -- already playing: jump there
+  else
+    reaper.SetEditCurPos(start, false, false)
+    reaper.OnPlayButton()
+  end
+end
+
 local function do_apply(s, mode)
   local spans, kind = target_spans()
   if #spans == 0 then st.msg = "Select words, or make a time selection in REAPER." return end
@@ -137,6 +148,7 @@ local function do_apply(s, mode)
   local desc = string.format("VocalFX: %s → %s (%d %s)", what, s.label, #out, #out == 1 and "span" or "spans")
   if S.apply(st.src, s.idx, s.label, out, op, S.db_to_gain(st.cfg.level_db), ramp, desc) then
     st.msg = desc:gsub("^VocalFX: ", "") .. " — on " .. kind
+    if mode ~= "remove" and st.cfg.audition then audition(out[1].t0) end
   else
     st.msg = "Could not get the send's volume envelope."
   end
@@ -370,6 +382,17 @@ local function draw_returns()
   ImGui.SetNextItemWidth(ctx, 140)
   rv, v = ImGui.SliderDouble(ctx, "Edge ramp (ms)", st.cfg.ramp_ms, 0, 20, "%.1f")
   if rv then st.cfg.ramp_ms = v C.set("ramp_ms", v) end
+  rv, v = ImGui.Checkbox(ctx, "Play after Whole/End", st.cfg.audition)
+  if rv then st.cfg.audition = v C.set("audition", v) end
+  if ImGui.IsItemHovered(ctx) then
+    ImGui.SetTooltip(ctx, "Starts playback a little before the new throw so you hear it right away.")
+  end
+  if st.cfg.audition then
+    ImGui.SameLine(ctx)
+    ImGui.SetNextItemWidth(ctx, 90)
+    rv, v = ImGui.SliderDouble(ctx, "pre-roll (ms)", st.cfg.preroll_ms, 0, 4000, "%.0f")
+    if rv then st.cfg.preroll_ms = v C.set("preroll_ms", v) end
+  end
   ImGui.Separator(ctx)
 
   if not st.src then return end

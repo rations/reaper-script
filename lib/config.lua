@@ -17,10 +17,13 @@ M.defaults = {
   ramp_ms = 0.5,       -- ramp length at both edges of a pulse (hand-drawn reference pulse: 0.5 ms)
   refine = true,       -- snap word starts/ends to the audio after transcription
   refine_db = 24,      -- a word ends where the level falls this many dB below the word's peak
+  audition = true,     -- after Whole/End, play from shortly before the new throw
+  preroll_ms = 1000,   -- how far before the throw playback starts
 }
 
-local NUMERIC = { threads = true, end_ms = true, hold_ms = true, level_db = true, ramp_ms = true, refine_db = true }
-local BOOLEAN = { refine = true }
+local NUMERIC = { threads = true, end_ms = true, hold_ms = true, level_db = true, ramp_ms = true, refine_db = true,
+  preroll_ms = true }
+local BOOLEAN = { refine = true, audition = true }
 
 function M.get(key)
   local v = reaper.GetExtState(SECTION, key)
