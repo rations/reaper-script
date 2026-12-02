@@ -47,7 +47,7 @@ if reaper.set_action_options then reaper.set_action_options(1) end
 local UI = require("ui")
 UI.init(ImGui)
 -- When the script ends (window closed, action run again, or an error): take away a live preview and undo a
--- return Solo (other sends unmuted).
+-- return Solo (other sends unmuted) and the source track's Solo (if "Solo source" set it).
 reaper.atexit(function() UI.shutdown() end)
 
 local function loop()

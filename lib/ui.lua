@@ -42,6 +42,7 @@ local st = {
   view0 = 0, view1 = 1, -- waveform editor time range
   wave_send = nil,      -- send index the editor applies to
   solo = nil,           -- {src=, dest=, label=, saved=} while one return is soloed (other sends muted)
+  src_solo = nil,       -- {tr=, was=} while "Solo source" has soloed the source track (was = its I_SOLO before)
 }
 
 local COL_PULSED = 0xFFB040FF
@@ -54,8 +55,38 @@ end
 
 local function fmt_time(t) return reaper.format_timestr_pos(t, "", 0) end
 
+-- "Solo source": the source track soloed in place (I_SOLO 2: its sends are followed, so the throws on its
+-- returns are heard with it). It moves with the source when another track becomes the source, and is taken
+-- away again when the window closes. If the track is unsoloed in REAPER, it is simply forgotten.
+local function src_solo_release()
+  local o = st.src_solo
+  st.src_solo = nil
+  if o and reaper.ValidatePtr2(0, o.tr, "MediaTrack*") and reaper.GetMediaTrackInfo_Value(o.tr, "I_SOLO") ~= 0 then
+    reaper.SetMediaTrackInfo_Value(o.tr, "I_SOLO", o.was)
+    return true
+  end
+  return false
+end
+local function src_solo_set(tr)
+  st.src_solo = { tr = tr, was = reaper.GetMediaTrackInfo_Value(tr, "I_SOLO") }
+  reaper.SetMediaTrackInfo_Value(tr, "I_SOLO", 2)
+end
+local function src_solo_toggle()
+  if not st.src then return end
+  if reaper.GetMediaTrackInfo_Value(st.src, "I_SOLO") ~= 0 then
+    if not (st.src_solo and st.src_solo.tr == st.src and src_solo_release()) then
+      reaper.SetMediaTrackInfo_Value(st.src, "I_SOLO", 0) -- soloed in REAPER: unsolo it
+    end
+    st.src_solo = nil
+  else
+    src_solo_set(st.src)
+  end
+  reaper.UpdateArrange()
+end
+
 local function set_source(tr)
   if tr == st.src then return end
+  if st.src_solo and src_solo_release() and tr then src_solo_set(tr) reaper.UpdateArrange() end
   st.src = tr
   st.src_guid = tr and reaper.GetTrackGUID(tr) or nil
   st.sel, st.anchor, st.pulsed = {}, nil, {}
@@ -227,6 +258,20 @@ local function draw_top()
     end
     ImGui.EndCombo(ctx)
   end
+  ImGui.SameLine(ctx)
+  ImGui.BeginDisabled(ctx, st.src == nil)
+  local soloed = st.src ~= nil and reaper.GetMediaTrackInfo_Value(st.src, "I_SOLO") ~= 0
+  if st.src_solo and st.src_solo.tr == st.src and not soloed then st.src_solo = nil end -- unsoloed in REAPER
+  if soloed then ImGui.PushStyleColor(ctx, ImGui.Col_Button, 0xC8A020FF) end
+  if ImGui.Button(ctx, "Solo source") then src_solo_toggle() end
+  if soloed then ImGui.PopStyleColor(ctx) end
+  if ImGui.IsItemHovered(ctx, ImGui.HoveredFlags_AllowWhenDisabled) then
+    ImGui.SetTooltip(ctx, soloed and "This source track is soloed (in place: its returns are heard with it).\n" ..
+      "It moves to the new source when you switch tracks. Click to unsolo." or
+      "Solo this source track (in place: its returns and throws are heard with it).\n" ..
+      "The solo moves with the source when you switch tracks.")
+  end
+  ImGui.EndDisabled(ctx)
   ImGui.SameLine(ctx)
   local rv
   rv, st.follow = ImGui.Checkbox(ctx, "Follow selected track", st.follow)
@@ -559,10 +604,11 @@ end
 local function unsolo()
   if st.solo then S.unsolo(st.solo.src, st.solo.saved) st.solo = nil end
 end
--- When the script ends: take away a live preview and undo a return Solo.
+-- When the script ends: take away a live preview, undo a return Solo and the source Solo.
 function M.shutdown()
   Pv.stop()
   unsolo()
+  if src_solo_release() then reaper.UpdateArrange() end
 end
 
 local function toggle_solo(s)
