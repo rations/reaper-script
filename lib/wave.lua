@@ -100,36 +100,81 @@ end
 
 --[[ Draw the editor and handle dragging.
   p = { ImGui=, ctx=, track=, words=, view0=, view1=, draft={a,b,c,d,level_db}|nil, env=existing envelope|nil,
-        snap=bool, height=number }
+        sel={t0, t1}|nil (REAPER's time selection), snap=bool, height=number }
+  Outputs for the caller: M.rdrag (ruler being dragged), M.sel_drag / M.sel_done (time selection from the ruler).
   Returns true if the draft changed. ]]
 function M.draw(p)
   local ImGui, ctx = p.ImGui, p.ctx
   local w = math.max(100, ImGui.GetContentRegionAvail(ctx))
-  local RULER = 16
+  local RULER = 20
   local h = (p.height or 150) - RULER
   local v0, v1 = p.view0, p.view1
   local playing = (reaper.GetPlayState() & 1) == 1
 
-  -- ruler: click or drag to move REAPER's edit cursor (while playing, playback jumps there on release)
+  -- Ruler, like REAPER's timeline above the tracks:
+  --   click = move the edit cursor (while playing, playback jumps there)
+  --   drag = make a time selection; drag one of its two tabs = move that edge (snaps with "Snap to grid").
+  -- The time selection is REAPER's own: p.sel is read from REAPER each frame, and the caller writes M.sel_drag
+  -- (while dragging) / M.sel_done (on release) back to it, so both windows always show the same selection.
   local rx, ry = ImGui.GetCursorScreenPos(ctx)
   ImGui.InvisibleButton(ctx, "##ruler", w, RULER)
-  local r_active = ImGui.IsItemActive(ctx)
-  local r_released = ImGui.IsItemDeactivated(ctx)
-  if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Click or drag to move the edit cursor") end
+  local r_hover, r_active = ImGui.IsItemHovered(ctx), ImGui.IsItemActive(ctx)
+  local r_activated, r_released = ImGui.IsItemActivated(ctx), ImGui.IsItemDeactivated(ctx)
   local function rt(x) return v0 + (math.max(rx, math.min(rx + w, x)) - rx) / w * (v1 - v0) end
-  if r_active or r_released then
-    local mx = ImGui.GetMousePos(ctx)
-    local t = rt(mx)
-    if p.snap then t = reaper.SnapToGrid(0, t) end
-    if playing then
-      M.cursor_preview = t
-      if r_released then reaper.SetEditCurPos(t, false, true) M.cursor_preview = nil end
+  local function rxt(t) return rx + (t - v0) / (v1 - v0) * w end
+  local function snapt(t) return p.snap and reaper.SnapToGrid(0, t) or t end
+  local sel = p.sel
+  local function tab_at(x) -- 1 = start tab, 2 = end tab, nil = none
+    if not sel then return nil end
+    local da, db = math.abs(x - rxt(sel[1])), math.abs(x - rxt(sel[2]))
+    if da <= 6 and da <= db then return 1 elseif db <= 6 then return 2 end
+    return nil
+  end
+  local rmx = ImGui.GetMousePos(ctx)
+  if r_activated then
+    local tab = tab_at(rmx)
+    M.rdrag = { tab = tab, x = rmx, t = rt(rmx), other = tab and sel[3 - tab], moved = false }
+  end
+  if r_active and M.rdrag then
+    local g, t = M.rdrag, snapt(rt(rmx))
+    if math.abs(rmx - g.x) >= 3 then g.moved = true end
+    if g.tab then
+      M.sel_drag = { math.min(t, g.other), math.max(t, g.other) }
+    elseif g.moved then
+      local s0 = snapt(g.t)
+      M.sel_drag = { math.min(s0, t), math.max(s0, t) }
+    end
+    if g.tab or g.moved then ImGui.SetMouseCursor(ctx, ImGui.MouseCursor_ResizeEW) end
+  end
+  if r_released and M.rdrag then
+    if M.rdrag.tab or M.rdrag.moved then
+      M.sel_done = M.sel_drag
     else
-      reaper.SetEditCurPos(t, false, false)
+      reaper.SetEditCurPos(snapt(rt(rmx)), false, playing) -- a click: edit cursor (playback jumps there)
+    end
+    M.rdrag, M.sel_drag = nil, nil
+  end
+  if r_hover and not r_active then
+    if tab_at(rmx) then
+      ImGui.SetMouseCursor(ctx, ImGui.MouseCursor_ResizeEW)
+      ImGui.SetTooltip(ctx, "Drag to move this end of the time selection")
+    else
+      ImGui.SetTooltip(ctx, "Click: move the edit cursor\nDrag: make a time selection")
     end
   end
+  local shown = M.sel_drag or sel -- the selection as it is now (while dragging, one frame ahead of REAPER)
   local rdl = ImGui.GetWindowDrawList(ctx)
   ImGui.DrawList_AddRectFilled(rdl, rx, ry, rx + w, ry + RULER, 0x2A2A2AFF)
+  if shown and shown[2] > shown[1] and shown[2] > v0 and shown[1] < v1 then
+    local xa, xb = rxt(shown[1]), rxt(shown[2])
+    ImGui.DrawList_PushClipRect(rdl, rx, ry, rx + w, ry + RULER, true)
+    ImGui.DrawList_AddRectFilled(rdl, xa, ry, xb, ry + RULER, 0x3C6496FF)
+    ImGui.DrawList_AddTriangleFilled(rdl, xa, ry, xa + 9, ry, xa, ry + 10, 0xA8D0FFFF) -- start tab
+    ImGui.DrawList_AddTriangleFilled(rdl, xb, ry, xb - 9, ry, xb, ry + 10, 0xA8D0FFFF) -- end tab
+    ImGui.DrawList_AddLine(rdl, xa, ry, xa, ry + RULER, 0xA8D0FFFF, 1)
+    ImGui.DrawList_AddLine(rdl, xb, ry, xb, ry + RULER, 0xA8D0FFFF, 1)
+    ImGui.DrawList_PopClipRect(rdl)
+  end
   local qa = math.ceil(reaper.TimeMap2_timeToQN(0, v0))
   for q = qa, math.floor(reaper.TimeMap2_timeToQN(0, v1)) do
     local xq = rx + (reaper.TimeMap2_QNToTime(0, q) - v0) / (v1 - v0) * w
@@ -157,6 +202,12 @@ function M.draw(p)
 
   ImGui.DrawList_PushClipRect(dl, x0, y0, x0 + w, y0 + h, true)
   ImGui.DrawList_AddRectFilled(dl, x0, y0, x0 + w, y0 + h, 0x1C1C1CFF)
+  if shown and shown[2] > shown[1] and shown[2] > v0 and shown[1] < v1 then -- time selection, as in REAPER
+    local xa, xb = tx(shown[1]), tx(shown[2])
+    ImGui.DrawList_AddRectFilled(dl, xa, y0, xb, y0 + h, 0xFFFFFF12)
+    ImGui.DrawList_AddLine(dl, xa, y0, xa, y0 + h, 0xA8D0FF50, 1)
+    ImGui.DrawList_AddLine(dl, xb, y0, xb, y0 + h, 0xA8D0FF50, 1)
+  end
   -- waveform
   local cols = math.floor(w)
   local pk = compute_peaks(p.track, v0, v1, cols)

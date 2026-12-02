@@ -409,7 +409,7 @@ local function draw_editor()
     nudge("-10ms", "t1", -0.010) nudge("+10ms", "t1", 0.010)
     if ImGui.SmallButton(ctx, "Set from time selection") then
       local a, b = reaper.GetSet_LoopTimeRange(false, false, 0, 0, false)
-      if b > a then w.t0, w.t1 = a, b W.sanitize(st.words) save_words() end
+      if b > a then w.t0, w.t1 = a, b W.sanitize(st.words) save_words() sync_time_selection() end
     end
     ImGui.SameLine(ctx)
     if ImGui.SmallButton(ctx, "Reset to whisper timing") and w.r0 then
@@ -424,6 +424,7 @@ local function draw_editor()
       w.text, w.t1 = a or w.text, mid
       table.insert(st.words, i + 1, nw)
       save_words()
+      sync_time_selection()
     end
     ImGui.SameLine(ctx)
     if i < #st.words and ImGui.SmallButton(ctx, "Merge with next") then
@@ -431,6 +432,7 @@ local function draw_editor()
       w.text, w.t1, w.r1 = w.text .. " " .. n.text, n.t1, n.r1
       table.remove(st.words, i + 1)
       save_words()
+      sync_time_selection()
     end
     ImGui.SameLine(ctx)
     if ImGui.SmallButton(ctx, "Delete") then
@@ -822,7 +824,7 @@ local function draw_wave_panel()
   if not st.src then Pv.stop() return end
   -- A new target reloads the editor. Changed defaults (right panel, "Defaults for new throws") only remake a
   -- New throw: a throw already in the envelope keeps its own values.
-  local editing = Wv.dragging or st.panel_active
+  local editing = Wv.dragging or Wv.rdrag or st.panel_active
   local sig, tsig = draft_signature()
   if sig ~= st.draft_sig and not editing then
     local keep = tsig == st.draft_tsig and st.draft and st.draft.loaded
@@ -886,7 +888,8 @@ local function draw_wave_panel()
   local d = st.draft
   if not d or not s then Pv.stop() end
   if not d then
-    ImGui.TextDisabled(ctx, "Select one word, a run of neighbouring words, or a time selection to shape a throw here.")
+    ImGui.TextDisabled(ctx, "Select one word, a run of neighbouring words, or drag a time selection in the ruler " ..
+      "above the waveform to shape a throw here.")
     if not st.view_set then -- nothing shown yet: start around the edit cursor
       local cur = reaper.GetCursorPosition()
       st.view0 = math.max(0, cur - 0.5)
@@ -958,8 +961,24 @@ local function draw_wave_panel()
     local pp = reaper.GetPlayPosition()
     st.pp_was_in = pp >= st.view0 and pp <= st.view1
   end
+  local ta, tb = reaper.GetSet_LoopTimeRange(false, false, 0, 0, false)
   Wv.draw({ ImGui = ImGui, ctx = ctx, track = st.src, words = st.words, view0 = st.view0, view1 = st.view1,
-    draft = d, env = env, snap = st.cfg.snap, top_db = top_db, height = math.max(80, select(2, ImGui.GetContentRegionAvail(ctx)) - 4) })
+    draft = d, env = env, sel = tb > ta and { ta, tb } or nil, snap = st.cfg.snap, top_db = top_db,
+    height = math.max(80, select(2, ImGui.GetContentRegionAvail(ctx)) - 4) })
+  -- the ruler's tabs set REAPER's time selection, live while dragging (the loop points follow it when REAPER's
+  -- "loop points linked to time selection" is on, as by default). Words no longer matching it are deselected
+  -- (M.frame), so the time selection becomes what the editor and the buttons act on.
+  if Wv.sel_drag then reaper.GetSet_LoopTimeRange(true, false, Wv.sel_drag[1], Wv.sel_drag[2], false) end
+  if Wv.sel_done then
+    local r = Wv.sel_done
+    Wv.sel_done = nil
+    reaper.GetSet_LoopTimeRange(true, false, r[1], r[2], false)
+    if next(st.sel) then st.sel, st.anchor = {}, nil end
+    st.keep_view = true
+    st.draft_sig, st.draft_tsig = draft_signature()
+    reset_draft()
+    return -- the new draft is taken as it is next frame (nothing is written)
+  end
   -- Changes are written as they are made: while dragging, a live preview (heard straight away, no undo point);
   -- on release (or any other change: shape, deleted point...) the throw is written for real as one undo step.
   if s and d then
@@ -968,6 +987,7 @@ local function draw_wave_panel()
     if not st.base_key then st.base_key = key end
     if Wv.dragging or st.panel_active then -- (re-read: a drag may have started in Wv.draw this frame)
       if key ~= st.base_key or Pv.active() then Pv.update(st.src, s.idx, s.dest, d, ramp, key, 0.04) end
+    elseif Wv.rdrag then -- the time selection is being moved: the editor follows when it is let go
     elseif key ~= st.base_key then
       commit(d, s)
       st.base_key = Pv.key(d, ramp, s.idx)
@@ -1018,6 +1038,13 @@ function M.frame()
     end
   end
   refresh(false)
+  -- selected words follow REAPER's time selection: once it is changed (here or in REAPER) so that it no longer
+  -- covers exactly the selected words, they are deselected and the time selection is the target
+  if next(st.sel) then
+    local a, b = sel_range()
+    local ta, tb = reaper.GetSet_LoopTimeRange(false, false, 0, 0, false)
+    if not a or math.abs(ta - a) > 1e-6 or math.abs(tb - b) > 1e-6 then st.sel, st.anchor = {}, nil end
+  end
 
   ImGui.SetNextWindowSize(ctx, 1000, 680, ImGui.Cond_FirstUseEver)
   local visible, open = ImGui.Begin(ctx, "VocalFX Throws", true)
