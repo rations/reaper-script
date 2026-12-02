@@ -1,0 +1,146 @@
+-- VocalFX: REAPER's 7 item fade shapes, for throw fade-ins and tails.
+--
+-- Measured on REAPER 7.61 (tests/measure_fades.lua, tests/measure_fade_actions.lua): a constant-level item was given
+-- each shape via REAPER's own actions "Item: Set fade-in/out shape to type 1..7" (41514-41519, 41836 /
+-- 41521-41526, 41837), which set (C_FADE*SHAPE, D_FADE*DIR):
+--   type:      1      2      3       4       5       6      7
+--   fade-in:  (0,0)  (1,0)  (2,+1)  (3,-1)  (4,+1)  (5,0)  (6,0)
+--   fade-out: (0,0)  (1,0)  (2,-1)  (3,+1)  (4,-1)  (5,0)  (6,0)
+-- and the item's audio was read back. Each measured gain curve equals the formula below to within 0.0001 at all
+-- 101 measured points, and every fade-out is the mirror image of the same type's fade-in.
+-- These are amplitude (gain) curves, as REAPER applies them to item audio.
+
+local M = {}
+
+-- Rising curve g(x), x = 0..1 across the fade-in, gain fraction 0..1. Fade-out of the same type = g(1 - x).
+local G = {
+  function(x) return x end,                          -- 1
+  function(x) return 1 - (1 - x) ^ 2 end,            -- 2
+  function(x) return x * x end,                      -- 3
+  function(x) return 1 - (1 - x) ^ 4 end,            -- 4
+  function(x) return x ^ 4 end,                      -- 5
+  function(x) return x * x * (3 - 2 * x) end,        -- 6
+  function(x)                                        -- 7
+    if x < 0.5 then return 8 * x ^ 4 end
+    return 1 - 8 * (1 - x) ^ 4
+  end,
+}
+
+-- Shape 0 is VocalFX's own "natural" tail (fade-out only): falls evenly in dB, -40 dB over 4 linear segments, then
+-- closes. It is what the tail did before the REAPER shapes were added, and stays the default tail.
+M.NATURAL = 0
+M.TAIL_DB, M.TAIL_STEPS = 40, 4
+
+M.IN_NAMES = {
+  "Type 1: linear",
+  "Type 2: rises quickly, eases into full",
+  "Type 3: starts slowly, rises late",
+  "Type 4: rises very quickly",
+  "Type 5: starts very slowly, rises at the end",
+  "Type 6: S-curve",
+  "Type 7: steep S-curve",
+}
+M.OUT_NAMES = {
+  [0] = "Natural: falls evenly in dB (VocalFX)",
+  "Type 1: linear",
+  "Type 2: holds, then drops faster",
+  "Type 3: drops fast, then eases out",
+  "Type 4: holds long, drops steeply at the end",
+  "Type 5: drops very fast, long quiet tail",
+  "Type 6: S-curve",
+  "Type 7: steep S-curve",
+}
+
+local function clamp01(x) return (x < 0 and 0) or (x > 1 and 1) or x end
+
+-- Gain fraction (0..1) of a fade-in of `shape` (1..7) at x (0..1).
+function M.fade_in(shape, x)
+  local g = G[shape] or G[1]
+  return g(clamp01(x))
+end
+
+-- The natural tail's gain fraction at x for drawing icons: linear (in gain) between its points.
+local function natural(x)
+  local s = clamp01(x) * M.TAIL_STEPS
+  local k = math.floor(s)
+  local function at(i) if i >= M.TAIL_STEPS then return 0 end return 10 ^ (-(M.TAIL_DB * i / M.TAIL_STEPS) / 20) end
+  return at(k) + (at(k + 1) - at(k)) * (s - k)
+end
+
+-- Gain fraction (1..0) of a fade-out of `shape` (0 = natural, 1..7) at x (0..1).
+function M.fade_out(shape, x)
+  if shape == M.NATURAL then return natural(x) end
+  local g = G[shape] or G[1]
+  return g(1 - clamp01(x))
+end
+
+-- REAPER joins envelope points with straight lines in the envelope's own scale (send volume: fader scaling,
+-- `mode` from GetEnvelopeScalingMode). Gain at fraction u between two points of gain g0, g1:
+local function lerp_gain(mode, g0, g1, u)
+  local r0, r1 = reaper.ScaleToEnvelopeMode(mode, g0), reaper.ScaleToEnvelopeMode(mode, g1)
+  return reaper.ScaleFromEnvelopeMode(mode, r0 + (r1 - r0) * u)
+end
+
+-- What the natural tail actually plays (its 4 straight segments in the envelope's scale), level = throw gain.
+function M.natural_gain(level, x, mode)
+  local s = clamp01(x) * M.TAIL_STEPS
+  local k = math.floor(s)
+  if k >= M.TAIL_STEPS then return 0 end
+  local function at(i) if i >= M.TAIL_STEPS then return 0 end return level * 10 ^ (-(M.TAIL_DB * i / M.TAIL_STEPS) / 20) end
+  return lerp_gain(mode or 0, at(k), at(k + 1), s - k)
+end
+
+-- Points to write for a shaped fade so that REAPER's straight lines stay within TOL_DB of the curve.
+-- f(x) = gain fraction at x (0..1), level = throw gain, len = fade length in seconds (limits the smallest step).
+-- Returns the inner points { {x, gain}, ... } in order (the caller writes the x = 0 and x = 1 points).
+-- Below -60 dB under the throw level (QUIET) the check is on level instead of dB.
+M.TOL_DB, M.QUIET, M.MIN_STEP = 0.1, 0.001, 0.0002
+function M.inner_points(f, level, mode, len)
+  local pts = {}
+  local function db(g) return 20 * math.log(math.max(g, 1e-12), 10) end
+  local function ok(x0, x1)
+    local g0, g1 = level * f(x0), level * f(x1)
+    for j = 1, 3 do
+      local x = x0 + (x1 - x0) * j / 4
+      local want = level * f(x)
+      local got = lerp_gain(mode, g0, g1, j / 4)
+      if want < level * M.QUIET then
+        if math.abs(got - want) > level * M.QUIET then return false end
+      elseif math.abs(db(got) - db(want)) > M.TOL_DB then
+        return false
+      end
+    end
+    return true
+  end
+  local function seg(x0, x1, depth)
+    if depth >= 14 or (x1 - x0) * len < M.MIN_STEP or ok(x0, x1) then return end
+    local xm = (x0 + x1) / 2
+    seg(x0, xm, depth + 1)
+    pts[#pts + 1] = { xm, level * f(xm) }
+    seg(xm, x1, depth + 1)
+  end
+  -- start from a few even pieces so no bend in the curve is skipped
+  local N = 4
+  for i = 0, N - 1 do
+    seg(i / N, (i + 1) / N, 0)
+    if i < N - 1 then pts[#pts + 1] = { (i + 1) / N, level * f((i + 1) / N) } end
+  end
+  return pts
+end
+
+-- Draw a small picture of a shape (like REAPER's fade menu) into rect x0,y0 - x1,y1. rising = fade-in.
+function M.draw_icon(ImGui, dl, x0, y0, x1, y1, shape, rising, col_bg, col_fill, col_line)
+  ImGui.DrawList_AddRectFilled(dl, x0, y0, x1, y1, col_bg)
+  local w, h = x1 - x0, y1 - y0
+  local px, py
+  for i = 0, math.floor(w) do
+    local x = i / math.floor(w)
+    local g = rising and M.fade_in(shape, x) or M.fade_out(shape, x)
+    local yy = y1 - g * (h - 2) - 1
+    ImGui.DrawList_AddLine(dl, x0 + i, yy, x0 + i, y1, col_fill, 1)
+    if px then ImGui.DrawList_AddLine(dl, px, py, x0 + i, yy, col_line, 1.5) end
+    px, py = x0 + i, yy
+  end
+end
+
+return M

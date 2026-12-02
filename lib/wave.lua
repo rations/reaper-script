@@ -2,13 +2,15 @@
 -- envelope that is already on the chosen return, and a draft throw with handles:
 --
 --   level  ────────●━━━━━━━━━━━━━━━━━━━●╲
---                 ╱ B (fully open)     C ╲  (tail: even fall in dB)
+--                 ╱ B (fully open)     C ╲  (fade-in and tail shapes: fades.lua)
 --   0  ──────────● A (start)              ●D (end)
 --
 -- Drag A/B/C/D to shape the throw, drag the top line up/down for the level, or drag on an empty part of the
 -- waveform to draw a new throw from where you press to where you release.
 -- The ruler strip on top (and the white cursor line itself) moves REAPER's edit cursor; green = play position.
 -- Verified: a TRACK audio accessor works in PROJECT time (start = first item position) and reads pre-FX audio.
+
+local Fd = require("fades")
 
 local M = {}
 
@@ -50,18 +52,17 @@ end
 
 local function db_of(g) return g > 1e-6 and 20 * math.log(g, 10) or -200 end
 
--- The draft throw's gain at time t (same shape write_pulse writes).
+-- The draft throw's gain at time t (the shape sends.write_pulse writes; d.in_shape / d.out_shape as in fades.lua,
+-- d.mode = the send envelope's scaling mode, needed to draw the natural tail exactly as REAPER plays it).
 function M.draft_gain(d, t)
   local g = 10 ^ (d.level_db / 20)
   if t < d.a or t > d.d then return 0 end
-  if t < d.b then return (d.b > d.a) and g * (t - d.a) / (d.b - d.a) or g end
+  if t < d.b then return (d.b > d.a) and g * Fd.fade_in(d.in_shape or 1, (t - d.a) / (d.b - d.a)) or g end
   if t <= d.c then return g end
   if d.d <= d.c then return 0 end
-  -- tail: linear points every quarter at -10/-20/-30 dB, then 0 (matches sends.write_pulse)
-  local x = (t - d.c) / (d.d - d.c) * 4
-  local k = math.floor(x)
-  local function at(i) if i >= 4 then return 0 end return g * 10 ^ (-(40 * i / 4) / 20) end
-  return at(k) + (at(k + 1) - at(k)) * (x - k)
+  local x = (t - d.c) / (d.d - d.c)
+  if (d.out_shape or Fd.NATURAL) == Fd.NATURAL then return Fd.natural_gain(g, x, d.mode or 1) end
+  return g * Fd.fade_out(d.out_shape, x)
 end
 
 --[[ Draw the editor and handle dragging.

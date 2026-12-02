@@ -10,6 +10,8 @@
 -- * The pulse written below produces exactly a hand-drawn reference chunk
 --   (PT t0-ramp 0 / PT t0 g / PT t1 g / PT t1+ramp 0).
 
+local Fd = require("fades")
+
 local M = {}
 
 local HAS_ENV_STRING = reaper.APIExists("GetSetEnvelopeInfo_String") -- ACTIVE/VISIBLE attributes need v7.19+
@@ -147,16 +149,21 @@ end
 --[[ Write one throw: send level `gain` from t0 to t1, closed (0) before and after.
   fade_in:  seconds to rise from 0 to `gain`, starting at t0 (0 = a `ramp`-long edge just before t0).
   fade_out: seconds to fall from `gain` to 0, starting at t1 (0 = a `ramp`-long edge just after t1).
-            The fall is even in dB (gain -> gain - 40 dB over 4 linear segments, then 0), which sounds like
-            a natural tail; only linear points (shape 0, as in a hand-drawn reference pulse) are written.
+  in_shape:  REAPER fade type 1..7 for the rise (default 1, linear); see fades.lua.
+  out_shape: REAPER fade type 1..7 for the tail, or 0 (default) = natural tail: even in dB, gain -> gain - 40 dB
+             over 4 linear points, then 0.
+  Shaped fades are written as short linear segments (point shape 0, as in a hand-drawn reference pulse), each point
+  at gain * curve(x). REAPER interpolates straight lines in fader units, so fades.inner_points places points where
+  needed to stay within 0.1 dB of the curve (checked by tests/fade_write_test.lua).
   Overlapping or touching throws merge: if the envelope is already open just before the start (or just after
-  the end), no closing point is written on that side. ]]
-local TAIL_DB, TAIL_STEPS = 40, 4
-function M.write_pulse(env, t0, t1, gain, ramp, fade_in, fade_out)
+  the end), no closing point (and no fade on that side) is written. ]]
+function M.write_pulse(env, t0, t1, gain, ramp, fade_in, fade_out, in_shape, out_shape)
   fade_in, fade_out = fade_in or 0, fade_out or 0
+  in_shape, out_shape = in_shape or 1, out_shape or Fd.NATURAL
   local mode = reaper.GetEnvelopeScalingMode(env)
   local function raw(g) return reaper.ScaleToEnvelopeMode(mode, g) end
-  local z, lvl = raw(0), raw(gain)
+  local function pt(t, g) reaper.InsertEnvelopePoint(env, t, raw(g), 0, 0, false, true) end
+  local z = raw(0)
   local a = (fade_in > 0) and t0 or (t0 - ramp)           -- first point (closed)
   local top0 = (fade_in > 0) and (t0 + fade_in) or t0      -- fully open from here
   if top0 > t1 then top0 = t1 end
@@ -165,16 +172,27 @@ function M.write_pulse(env, t0, t1, gain, ramp, fade_in, fade_out)
   local open_after = value_at(env, b + EPS) > z + 1e-9
   reaper.DeleteEnvelopePointRange(env, a - EPS, b + EPS)
   if reaper.CountEnvelopePoints(env) == 0 then reaper.InsertEnvelopePoint(env, 0, z, 0, 0, false, true) end
-  if not open_before then reaper.InsertEnvelopePoint(env, a, z, 0, 0, false, true) end
-  reaper.InsertEnvelopePoint(env, top0, lvl, 0, 0, false, true)
-  reaper.InsertEnvelopePoint(env, t1, lvl, 0, 0, false, true)
-  if fade_out > 0 and not open_after then
-    for k = 1, TAIL_STEPS - 1 do
-      local g = gain * 10 ^ (-(TAIL_DB * k / TAIL_STEPS) / 20)
-      reaper.InsertEnvelopePoint(env, t1 + fade_out * k / TAIL_STEPS, raw(g), 0, 0, false, true)
+  if not open_before then
+    pt(a, 0)
+    if top0 > a and fade_in > 0 then
+      local len = top0 - a
+      local f = function(x) return Fd.fade_in(in_shape, x) end
+      for _, q in ipairs(Fd.inner_points(f, gain, mode, len)) do pt(a + len * q[1], q[2]) end
     end
   end
-  if not open_after then reaper.InsertEnvelopePoint(env, b, z, 0, 0, false, true) end
+  pt(top0, gain)
+  pt(t1, gain)
+  if fade_out > 0 and not open_after then
+    if out_shape == Fd.NATURAL then
+      for k = 1, Fd.TAIL_STEPS - 1 do
+        pt(t1 + fade_out * k / Fd.TAIL_STEPS, gain * Fd.fade_out(Fd.NATURAL, k / Fd.TAIL_STEPS))
+      end
+    else
+      local f = function(x) return Fd.fade_out(out_shape, x) end
+      for _, q in ipairs(Fd.inner_points(f, gain, mode, fade_out)) do pt(t1 + fade_out * q[1], q[2]) end
+    end
+  end
+  if not open_after then pt(b, 0) end
   reaper.Envelope_SortPoints(env)
 end
 
@@ -216,8 +234,8 @@ function M.peek_env(src, send_idx)
 end
 
 --[[ Apply an operation to one send for a list of spans, as ONE undo step.
-  op = "pulse" (spans get throws) or "remove". spans: { {t0=, t1=, fade_in=, fade_out=} } in project time
-  (fade_in/fade_out in seconds, optional). ]]
+  op = "pulse" (spans get throws) or "remove". spans: { {t0=, t1=, fade_in=, fade_out=, in_shape=, out_shape=} }
+  in project time (fade_in/fade_out in seconds, shapes as in write_pulse; all optional). ]]
 function M.apply(src, send_idx, dest_label, spans, op, gain, ramp, desc)
   reaper.Undo_BeginBlock()
   reaper.PreventUIRefresh(1)
@@ -225,7 +243,7 @@ function M.apply(src, send_idx, dest_label, spans, op, gain, ramp, desc)
   if env then
     for _, s in ipairs(spans) do
       if op == "remove" then M.remove_range(env, s.t0, s.t1, ramp)
-      else M.write_pulse(env, s.t0, s.t1, gain, ramp, s.fade_in, s.fade_out) end
+      else M.write_pulse(env, s.t0, s.t1, gain, ramp, s.fade_in, s.fade_out, s.in_shape, s.out_shape) end
     end
   end
   reaper.PreventUIRefresh(-1)

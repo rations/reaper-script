@@ -1,0 +1,70 @@
+-- Check that shaped throws written by sends.write_pulse follow the fade formulas (fades.lua) once REAPER
+-- interpolates the envelope. Runs ONLY in a project whose file name contains "vocalfx test". Uses two temporary
+-- tracks with a send between them (deleted afterwards, one undo step). Output: Data/VocalFX/fade_write_test.txt
+local dir = debug.getinfo(1, "S").source:match("^@?(.*[/\\])tests[/\\]") or ""
+package.path = dir .. "lib/?.lua;" .. package.path
+local S, Fd = require("sends"), require("fades")
+local out = io.open(reaper.GetResourcePath() .. "/Data/VocalFX/fade_write_test.txt", "w")
+local function w(...) out:write(string.format(...), "\n") out:flush() end
+local _, projfn = reaper.EnumProjects(-1)
+if not projfn:find("vocalfx test", 1, true) then w("ABORT: not a test project: %s", projfn) out:close() return end
+
+reaper.Undo_BeginBlock()
+reaper.PreventUIRefresh(1)
+local n = reaper.CountTracks(0)
+reaper.InsertTrackAtIndex(n, false)
+reaper.InsertTrackAtIndex(n + 1, false)
+local src, dest = reaper.GetTrack(0, n), reaper.GetTrack(0, n + 1)
+local idx = reaper.CreateTrackSend(src, dest)
+local env = S.get_env(src, idx)
+local mode = reaper.GetEnvelopeScalingMode(env)
+local GAIN = 10 ^ (-3.4 / 20)
+local START = reaper.GetProjectLength(0) + 60
+
+local function check(label, t_fade, len, f)
+  local worst_db, worst_amp, at = 0, 0, 0
+  for k = 0, 1000 do
+    local x = k / 1000
+    local t = t_fade + len * x
+    local _, raw = reaper.Envelope_Evaluate(env, t, 48000, 1)
+    local got = reaper.ScaleFromEnvelopeMode(mode, raw)
+    local want = GAIN * f(x)
+    local ea = math.abs(got - want) / GAIN
+    if ea > worst_amp then worst_amp = ea end
+    if want > GAIN * 0.01 then -- within 40 dB of the throw level
+      local edb = math.abs(20 * math.log(math.max(got, 1e-9) / want, 10))
+      if edb > worst_db then worst_db, at = edb, x end
+    end
+  end
+  return string.format("%-16s max error %.3f dB (at x=%.3f), %.4f of level", label, worst_db, at, worst_amp)
+end
+
+local t = START
+for _, lvl_db in ipairs({ -3.4, -20 }) do
+  GAIN = 10 ^ (lvl_db / 20)
+  for _, len in ipairs({ 0.03, 0.1, 1.0, 4.0 }) do
+    w("level %.1f dB, fade length %.2f s", lvl_db, len)
+    for shape = 1, 7 do
+      local before = reaper.CountEnvelopePoints(env)
+      S.write_pulse(env, t, t + len + 0.5, GAIN, 0.0005, len, len, shape, shape)
+      local npts = reaper.CountEnvelopePoints(env) - before
+      w("  in  %s", check("type " .. shape, t, len, function(x) return Fd.fade_in(shape, x) end))
+      w("  out %s   [%d points for this throw]", check("type " .. shape, t + len + 0.5, len,
+        function(x) return Fd.fade_out(shape, x) end), npts)
+      t = t + 2 * len + 2
+    end
+  end
+end
+-- the natural tail: what the editor draws (natural_gain) vs what REAPER plays
+GAIN = 10 ^ (-3.4 / 20)
+S.write_pulse(env, t, t + 1, GAIN, 0.0005, 0, 1.0, 1, Fd.NATURAL)
+w("natural tail out %s", check("natural", t + 1, 1.0, function(x) return Fd.natural_gain(GAIN, x, mode) / GAIN end))
+w("points written in total: %d", reaper.CountEnvelopePoints(env))
+
+reaper.DeleteTrack(dest)
+reaper.DeleteTrack(src)
+reaper.PreventUIRefresh(-1)
+reaper.Undo_EndBlock("VocalFX: fade write test (temporary tracks, removed)", -1)
+reaper.UpdateArrange()
+w("done")
+out:close()

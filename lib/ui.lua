@@ -7,6 +7,7 @@ local T = require("transcribe")
 local P = require("platform")
 local Tm = require("timing")
 local Wv = require("wave")
+local Fd = require("fades")
 
 local M = {}
 
@@ -148,7 +149,8 @@ local function throw_for(sp, mode)
   local a = sp.t0
   if mode == "end" then a = math.max(sp.t0, sp.t1 - L("end", sp.t1, true)) end
   local c = sp.t1 + L("hold", sp.t1)
-  return { t0 = a, t1 = c, fade_in = math.min(L("fade_in", a), c - a), fade_out = L("fade_out", c) }
+  return { t0 = a, t1 = c, fade_in = math.min(L("fade_in", a), c - a), fade_out = L("fade_out", c),
+    in_shape = st.cfg.fade_in_shape, out_shape = st.cfg.fade_out_shape }
 end
 
 local function do_apply(s, mode)
@@ -370,6 +372,41 @@ local function draw_editor()
   end
 end
 
+---------------------------------------------------------------- fade shape picker
+-- A small picture of the chosen fade shape; clicking it opens the list of shapes (like REAPER's fade menu).
+-- key = "fade_in_shape" or "fade_out_shape". The same setting is used by Whole/End and by the throw editor.
+local function shape_picker(key, rising)
+  local shape = st.cfg[key]
+  local names = rising and Fd.IN_NAMES or Fd.OUT_NAMES
+  ImGui.PushID(ctx, key)
+  local h = ImGui.GetFrameHeight(ctx)
+  if ImGui.InvisibleButton(ctx, "##pick", 46, h) then ImGui.OpenPopup(ctx, "shapes") end
+  local hovered = ImGui.IsItemHovered(ctx)
+  local x0, y0 = ImGui.GetItemRectMin(ctx)
+  local x1, y1 = ImGui.GetItemRectMax(ctx)
+  local dl = ImGui.GetWindowDrawList(ctx)
+  Fd.draw_icon(ImGui, dl, x0, y0, x1, y1, shape, rising, 0x303030FF, 0x5A4A30FF, 0xFFB040FF)
+  ImGui.DrawList_AddRect(dl, x0, y0, x1, y1, hovered and 0xFFFFFFC0 or 0x808080A0)
+  if hovered then
+    ImGui.SetTooltip(ctx, (rising and "Fade-in shape: " or "Tail shape: ") .. (names[shape] or "?") .. "\nClick to change")
+  end
+  if ImGui.BeginPopup(ctx, "shapes") then
+    for s = rising and 1 or 0, 7 do
+      if ImGui.Selectable(ctx, "##s" .. s, s == shape, ImGui.SelectableFlags_None, 330, 28) then
+        st.cfg[key] = s
+        C.set(key, s)
+      end
+      local a0, b0 = ImGui.GetItemRectMin(ctx)
+      local _, b1 = ImGui.GetItemRectMax(ctx)
+      local pdl = ImGui.GetWindowDrawList(ctx)
+      Fd.draw_icon(ImGui, pdl, a0 + 2, b0 + 2, a0 + 72, b1 - 2, s, rising, 0xE0E0E0FF, 0xA8A8A8FF, 0x202020FF)
+      ImGui.DrawList_AddText(pdl, a0 + 82, b0 + (b1 - b0) / 2 - 7, 0xFFFFFFFF, names[s])
+    end
+    ImGui.EndPopup(ctx)
+  end
+  ImGui.PopID(ctx)
+end
+
 ---------------------------------------------------------------- returns (right)
 -- One length setting: a note-value combo ("ms" = free) and, in ms mode, a slider.
 local function len_row(label, key, max_ms, tip)
@@ -422,8 +459,12 @@ local function draw_returns()
   len_row("End length", "end", 1000, "Whole uses the whole word; End uses only its last part.")
   len_row("Hold after word", "hold", 2000, "Keep the send open this long after the word ends.")
   len_row("Fade in", "fade_in", 1000, "The throw rises over this time (0 = hard edge).")
+  ImGui.SameLine(ctx)
+  shape_picker("fade_in_shape", true)
   len_row("Tail / fade out", "fade_out", 4000,
     "After the word (and Hold), the send fades down to silence over this time\ninstead of switching off.")
+  ImGui.SameLine(ctx)
+  shape_picker("fade_out_shape", false)
   ImGui.SetNextItemWidth(ctx, 140)
   rv, v = ImGui.SliderDouble(ctx, "Edge ramp (ms)", st.cfg.ramp_ms, 0, 20, "%.1f")
   if rv then st.cfg.ramp_ms = v C.set("ramp_ms", v) end
@@ -552,7 +593,8 @@ local function draw_wave_panel()
   if ImGui.Button(ctx, "Apply") then
     local d = st.draft
     local desc = string.format("VocalFX: throw → %s", s.label)
-    S.apply(st.src, s.idx, s.label, { { t0 = d.a, t1 = d.c, fade_in = d.b - d.a, fade_out = d.d - d.c } }, "pulse",
+    S.apply(st.src, s.idx, s.label, { { t0 = d.a, t1 = d.c, fade_in = d.b - d.a, fade_out = d.d - d.c,
+      in_shape = st.cfg.fade_in_shape, out_shape = st.cfg.fade_out_shape } }, "pulse",
       S.db_to_gain(d.level_db), st.cfg.ramp_ms / 1000, desc)
     st.msg = desc:gsub("^VocalFX: ", "")
     if st.cfg.audition then audition(d.a) end
@@ -582,9 +624,21 @@ local function draw_wave_panel()
     ImGui.TextDisabled(ctx, "Select one word, a run of neighbouring words, or a time selection to shape a throw here.")
     return
   end
+  ImGui.AlignTextToFramePadding(ctx)
+  ImGui.Text(ctx, "Fade-in shape")
+  ImGui.SameLine(ctx)
+  shape_picker("fade_in_shape", true)
+  ImGui.SameLine(ctx, 0, 18)
+  ImGui.Text(ctx, "Tail shape")
+  ImGui.SameLine(ctx)
+  shape_picker("fade_out_shape", false)
   ImGui.TextDisabled(ctx, string.format("start %s · open %.0f ms · until %s · tail %.0f ms (%.2f beats) · level %.1f dB",
     fmt_time(d.a), (d.c - d.a) * 1000, fmt_time(d.c), (d.d - d.c) * 1000, Tm.qn_between(d.c, d.d), d.level_db))
   local env = s and S.peek_env(st.src, s.idx) or nil
+  d.in_shape, d.out_shape = st.cfg.fade_in_shape, st.cfg.fade_out_shape
+  -- the send envelope's scaling (read only; the envelope is not activated here)
+  local senv = s and reaper.GetTrackSendInfo_Value(st.src, 0, s.idx, "P_ENV:<VOLENV")
+  d.mode = (senv and reaper.ValidatePtr2(0, senv, "TrackEnvelope*")) and reaper.GetEnvelopeScalingMode(senv) or 1
   Wv.draw({ ImGui = ImGui, ctx = ctx, track = st.src, words = st.words, view0 = st.view0, view1 = st.view1,
     draft = d, env = env, snap = st.cfg.snap, height = math.max(80, select(2, ImGui.GetContentRegionAvail(ctx)) - 4) })
 end
