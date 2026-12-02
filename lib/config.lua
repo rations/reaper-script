@@ -19,13 +19,18 @@ M.defaults = {
   fade_out_ms = 0,     -- tail: throw falls to silence over this time after the word (+ hold)
   refine = true,       -- snap word starts/ends to the audio after transcription
   refine_db = 24,      -- a word ends where the level falls this many dB below the word's peak
+  end_note = "ms",     -- "ms" or a note value (see timing.lua), for each length below
+  hold_note = "ms",
+  fade_in_note = "ms",
+  fade_out_note = "ms",
+  snap = false,        -- throw editor: snap handles to REAPER's grid
   audition = true,     -- after Whole/End, play from shortly before the new throw
   preroll_ms = 1000,   -- how far before the throw playback starts
 }
 
 local NUMERIC = { threads = true, end_ms = true, hold_ms = true, level_db = true, ramp_ms = true, refine_db = true,
   preroll_ms = true, fade_in_ms = true, fade_out_ms = true }
-local BOOLEAN = { refine = true, audition = true }
+local BOOLEAN = { refine = true, audition = true, snap = true }
 
 function M.get(key)
   local v = reaper.GetExtState(SECTION, key)

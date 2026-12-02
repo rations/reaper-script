@@ -5,6 +5,8 @@ local W = require("words")
 local S = require("sends")
 local T = require("transcribe")
 local P = require("platform")
+local Tm = require("timing")
+local Wv = require("wave")
 
 local M = {}
 
@@ -28,6 +30,11 @@ local st = {
   show_settings = false,
   edit = false,
   cfg = {},
+  draft = nil,          -- throw being shaped in the waveform editor: {a, b, c, d, level_db}
+  draft_sig = nil,      -- what the draft was made from (target + settings); a change resets it
+  draft_mode = "whole", -- "whole" or "end"
+  view0 = 0, view1 = 1, -- waveform editor time range
+  wave_send = nil,      -- send index the editor applies to
 }
 
 local COL_PULSED = 0xFFB040FF
@@ -127,23 +134,29 @@ local function audition(t)
   end
 end
 
+-- A setting's length in seconds at time t: ms, or a note value following the tempo map.
+local function L(key, t, backward)
+  return Tm.length(st.cfg[key .. "_note"], st.cfg[key .. "_ms"], t, backward)
+end
+
+-- The throw (or removal range) for one target span, from the settings.
+local function throw_for(sp, mode)
+  if mode == "remove" then
+    local c = sp.t1 + L("hold", sp.t1)
+    return { t0 = sp.t0, t1 = c + L("fade_out", c) }
+  end
+  local a = sp.t0
+  if mode == "end" then a = math.max(sp.t0, sp.t1 - L("end", sp.t1, true)) end
+  local c = sp.t1 + L("hold", sp.t1)
+  return { t0 = a, t1 = c, fade_in = math.min(L("fade_in", a), c - a), fade_out = L("fade_out", c) }
+end
+
 local function do_apply(s, mode)
   local spans, kind = target_spans()
   if #spans == 0 then st.msg = "Select words, or make a time selection in REAPER." return end
-  local hold = st.cfg.hold_ms / 1000
   local ramp = st.cfg.ramp_ms / 1000
-  local endlen = st.cfg.end_ms / 1000
-  local fi, fo = st.cfg.fade_in_ms / 1000, st.cfg.fade_out_ms / 1000
   local out = {}
-  for _, sp in ipairs(spans) do
-    if mode == "whole" then
-      out[#out + 1] = { t0 = sp.t0, t1 = sp.t1 + hold, fade_in = fi, fade_out = fo }
-    elseif mode == "end" then
-      out[#out + 1] = { t0 = math.max(sp.t0, sp.t1 - endlen), t1 = sp.t1 + hold, fade_in = fi, fade_out = fo }
-    else -- remove: the words plus anything up to hold + tail after them
-      out[#out + 1] = { t0 = sp.t0, t1 = sp.t1 + math.max(hold, 0) + fo }
-    end
-  end
+  for _, sp in ipairs(spans) do out[#out + 1] = throw_for(sp, mode) end
   local op = (mode == "remove") and "remove" or "pulse"
   local what = (mode == "whole" and "Whole") or (mode == "end" and "End") or "Remove"
   local desc = string.format("VocalFX: %s → %s (%d %s)", what, s.label, #out, #out == 1 and "span" or "spans")
@@ -358,6 +371,35 @@ local function draw_editor()
 end
 
 ---------------------------------------------------------------- returns (right)
+-- One length setting: a note-value combo ("ms" = free) and, in ms mode, a slider.
+local function len_row(label, key, max_ms, tip)
+  local note = st.cfg[key .. "_note"]
+  ImGui.PushID(ctx, key)
+  ImGui.SetNextItemWidth(ctx, 62)
+  if ImGui.BeginCombo(ctx, "##note", note) then
+    for _, n in ipairs(Tm.NOTES) do
+      if ImGui.Selectable(ctx, n[1], n[1] == note) then
+        st.cfg[key .. "_note"] = n[1] C.set(key .. "_note", n[1])
+      end
+    end
+    ImGui.EndCombo(ctx)
+  end
+  if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "ms, or a note value that follows the project tempo") end
+  ImGui.SameLine(ctx)
+  if note == "ms" then
+    ImGui.SetNextItemWidth(ctx, 140)
+    local rv, v = ImGui.SliderDouble(ctx, label .. " (ms)", st.cfg[key .. "_ms"], 0, max_ms, "%.0f")
+    if rv then st.cfg[key .. "_ms"] = v C.set(key .. "_ms", v) end
+  else
+    local spans = target_spans()
+    local at = spans[1] and spans[1].t1 or reaper.GetCursorPosition()
+    ImGui.AlignTextToFramePadding(ctx)
+    ImGui.Text(ctx, string.format("%s = %.0f ms here", label, L(key, at) * 1000))
+  end
+  if tip and ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, tip) end
+  ImGui.PopID(ctx)
+end
+
 local function draw_returns()
   local spans, kind = target_spans()
   if kind == "words" then
@@ -368,27 +410,20 @@ local function draw_returns()
   else
     ImGui.TextDisabled(ctx, "Target: nothing selected")
   end
+  local at = spans[1] and spans[1].t0 or reaper.GetCursorPosition()
+  local bpm, num, den = Tm.tempo_at(at)
+  ImGui.TextDisabled(ctx, string.format("Tempo here: %.1f BPM, %d/%d", bpm, num, den))
   ImGui.Separator(ctx)
 
   local rv, v
   ImGui.SetNextItemWidth(ctx, 140)
   rv, v = ImGui.SliderDouble(ctx, "Send level (dB)", st.cfg.level_db, -30, 6, "%.1f")
   if rv then st.cfg.level_db = v C.set("level_db", v) end
-  ImGui.SetNextItemWidth(ctx, 140)
-  rv, v = ImGui.SliderDouble(ctx, "End length (ms)", st.cfg.end_ms, 20, 1000, "%.0f")
-  if rv then st.cfg.end_ms = v C.set("end_ms", v) end
-  ImGui.SetNextItemWidth(ctx, 140)
-  rv, v = ImGui.SliderDouble(ctx, "Hold after word (ms)", st.cfg.hold_ms, 0, 2000, "%.0f")
-  if rv then st.cfg.hold_ms = v C.set("hold_ms", v) end
-  ImGui.SetNextItemWidth(ctx, 140)
-  rv, v = ImGui.SliderDouble(ctx, "Fade in (ms)", st.cfg.fade_in_ms, 0, 1000, "%.0f")
-  if rv then st.cfg.fade_in_ms = v C.set("fade_in_ms", v) end
-  ImGui.SetNextItemWidth(ctx, 140)
-  rv, v = ImGui.SliderDouble(ctx, "Tail / fade out (ms)", st.cfg.fade_out_ms, 0, 4000, "%.0f")
-  if rv then st.cfg.fade_out_ms = v C.set("fade_out_ms", v) end
-  if ImGui.IsItemHovered(ctx) then
-    ImGui.SetTooltip(ctx, "After the word (and Hold), the send fades down to silence over this time\ninstead of switching off.")
-  end
+  len_row("End length", "end", 1000, "Whole uses the whole word; End uses only its last part.")
+  len_row("Hold after word", "hold", 2000, "Keep the send open this long after the word ends.")
+  len_row("Fade in", "fade_in", 1000, "The throw rises over this time (0 = hard edge).")
+  len_row("Tail / fade out", "fade_out", 4000,
+    "After the word (and Hold), the send fades down to silence over this time\ninstead of switching off.")
   ImGui.SetNextItemWidth(ctx, 140)
   rv, v = ImGui.SliderDouble(ctx, "Edge ramp (ms)", st.cfg.ramp_ms, 0, 20, "%.1f")
   if rv then st.cfg.ramp_ms = v C.set("ramp_ms", v) end
@@ -463,6 +498,88 @@ local function draw_returns()
   end
 end
 
+---------------------------------------------------------------- throw editor (waveform, bottom left)
+local function find_send(idx)
+  for _, s in ipairs(st.sends) do if s.idx == idx then return s end end
+  return st.sends[1]
+end
+
+-- Build the draft throw from the target + settings (called when either changes, or on "Reset").
+local function reset_draft()
+  local spans = target_spans()
+  if #spans ~= 1 then st.draft = nil return end
+  local th = throw_for(spans[1], st.draft_mode)
+  st.draft = { a = th.t0, b = th.t0 + th.fade_in, c = th.t1, d = th.t1 + th.fade_out, level_db = st.cfg.level_db }
+  local v0, v1 = math.min(spans[1].t0, th.t0) - 0.4, st.draft.d + 0.6
+  if v1 - v0 < 1.5 then local m = (v0 + v1) / 2 v0, v1 = m - 0.75, m + 0.75 end
+  st.view0, st.view1 = math.max(0, v0), v1
+end
+
+local function draft_signature()
+  local idxs = {}
+  for i in pairs(st.sel) do idxs[#idxs + 1] = i end
+  table.sort(idxs)
+  local a, b = reaper.GetSet_LoopTimeRange(false, false, 0, 0, false)
+  local parts = { table.concat(idxs, ","), #idxs == 0 and string.format("%.4f-%.4f", a, b) or "", st.draft_mode,
+    tostring(st.src) }
+  for _, k in ipairs({ "level_db", "end_ms", "hold_ms", "fade_in_ms", "fade_out_ms",
+    "end_note", "hold_note", "fade_in_note", "fade_out_note" }) do parts[#parts + 1] = tostring(st.cfg[k]) end
+  return table.concat(parts, "|")
+end
+
+local function draw_wave_panel()
+  if not st.src then return end
+  local sig = draft_signature()
+  if sig ~= st.draft_sig and not Wv.dragging then st.draft_sig = sig reset_draft() end
+
+  ImGui.AlignTextToFramePadding(ctx)
+  ImGui.Text(ctx, "Throw editor")
+  ImGui.SameLine(ctx)
+  if ImGui.RadioButton(ctx, "Whole", st.draft_mode == "whole") then st.draft_mode = "whole" end
+  ImGui.SameLine(ctx)
+  if ImGui.RadioButton(ctx, "End", st.draft_mode == "end") then st.draft_mode = "end" end
+  ImGui.SameLine(ctx)
+  local s = find_send(st.wave_send)
+  ImGui.SetNextItemWidth(ctx, 170)
+  if ImGui.BeginCombo(ctx, "##wsend", s and s.label or "(no sends)") then
+    for _, x in ipairs(st.sends) do
+      if ImGui.Selectable(ctx, x.label .. "##ws" .. x.idx, s == x) then st.wave_send = x.idx end
+    end
+    ImGui.EndCombo(ctx)
+  end
+  ImGui.SameLine(ctx)
+  ImGui.BeginDisabled(ctx, st.draft == nil or s == nil)
+  if ImGui.Button(ctx, "Apply") then
+    local d = st.draft
+    local desc = string.format("VocalFX: throw → %s", s.label)
+    S.apply(st.src, s.idx, s.label, { { t0 = d.a, t1 = d.c, fade_in = d.b - d.a, fade_out = d.d - d.c } }, "pulse",
+      S.db_to_gain(d.level_db), st.cfg.ramp_ms / 1000, desc)
+    st.msg = desc:gsub("^VocalFX: ", "")
+    if st.cfg.audition then audition(d.a) end
+    refresh(true)
+  end
+  ImGui.SameLine(ctx)
+  if ImGui.Button(ctx, "Play") then audition(st.draft.a) end
+  ImGui.SameLine(ctx)
+  if ImGui.Button(ctx, "Reset") then reset_draft() end
+  ImGui.EndDisabled(ctx)
+  ImGui.SameLine(ctx)
+  local rv, v = ImGui.Checkbox(ctx, "Snap to grid", st.cfg.snap)
+  if rv then st.cfg.snap = v C.set("snap", v) end
+  if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Handles snap to REAPER's grid (follows the project tempo).") end
+
+  local d = st.draft
+  if not d then
+    ImGui.TextDisabled(ctx, "Select one word, a run of neighbouring words, or a time selection to shape a throw here.")
+    return
+  end
+  ImGui.TextDisabled(ctx, string.format("start %s · open %.0f ms · until %s · tail %.0f ms (%.2f beats) · level %.1f dB",
+    fmt_time(d.a), (d.c - d.a) * 1000, fmt_time(d.c), (d.d - d.c) * 1000, Tm.qn_between(d.c, d.d), d.level_db))
+  local env = s and S.peek_env(st.src, s.idx) or nil
+  Wv.draw({ ImGui = ImGui, ctx = ctx, track = st.src, words = st.words, view0 = st.view0, view1 = st.view1,
+    draft = d, env = env, snap = st.cfg.snap, height = math.max(80, select(2, ImGui.GetContentRegionAvail(ctx)) - 4) })
+end
+
 ---------------------------------------------------------------- main
 function M.init(imgui)
   ImGui = imgui
@@ -491,18 +608,27 @@ function M.frame()
   end
   refresh(false)
 
-  ImGui.SetNextWindowSize(ctx, 900, 520, ImGui.Cond_FirstUseEver)
+  ImGui.SetNextWindowSize(ctx, 1000, 680, ImGui.Cond_FirstUseEver)
   local visible, open = ImGui.Begin(ctx, "VocalFX Throws", true)
   if visible then
     draw_top()
     draw_settings()
     local avail_w = ImGui.GetContentRegionAvail(ctx)
     local right_w = math.max(330, avail_w * 0.42)
-    if ImGui.BeginChild(ctx, "words", avail_w - right_w - 8, 0, ImGui.ChildFlags_Borders) then
+    local left_w = avail_w - right_w - 8
+    local _, avail_h = ImGui.GetContentRegionAvail(ctx)
+    local wave_h = math.max(170, avail_h * 0.42)
+    ImGui.BeginGroup(ctx)
+    if ImGui.BeginChild(ctx, "words", left_w, avail_h - wave_h - 4, ImGui.ChildFlags_Borders) then
       draw_words()
       draw_editor()
       ImGui.EndChild(ctx)
     end
+    if ImGui.BeginChild(ctx, "wave", left_w, 0, ImGui.ChildFlags_Borders) then
+      draw_wave_panel()
+      ImGui.EndChild(ctx)
+    end
+    ImGui.EndGroup(ctx)
     ImGui.SameLine(ctx)
     if ImGui.BeginChild(ctx, "returns", 0, 0, ImGui.ChildFlags_Borders) then
       draw_returns()
