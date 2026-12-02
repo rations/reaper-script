@@ -14,7 +14,9 @@ M.defaults = {
   end_ms = 150,        -- "End" = the last N ms of a word
   hold_ms = 0,         -- keep the send open this long after the word ends
   level_db = -3.4,     -- send-envelope level inside a pulse (hand-drawn reference pulse: gain 0.676 = -3.4 dB)
-  ramp_ms = 0.5,       -- ramp length at both edges of a pulse (hand-drawn reference pulse: 0.5 ms)
+  ramp_ms = 0.5,       -- edge length when there is no fade (hand-drawn reference pulse: 0.5 ms)
+  fade_in_ms = 0,      -- throw rises over this time (0 = hard edge)
+  fade_out_ms = 0,     -- tail: throw falls to silence over this time after the word (+ hold)
   refine = true,       -- snap word starts/ends to the audio after transcription
   refine_db = 24,      -- a word ends where the level falls this many dB below the word's peak
   audition = true,     -- after Whole/End, play from shortly before the new throw
@@ -22,7 +24,7 @@ M.defaults = {
 }
 
 local NUMERIC = { threads = true, end_ms = true, hold_ms = true, level_db = true, ramp_ms = true, refine_db = true,
-  preroll_ms = true }
+  preroll_ms = true, fade_in_ms = true, fade_out_ms = true }
 local BOOLEAN = { refine = true, audition = true }
 
 function M.get(key)

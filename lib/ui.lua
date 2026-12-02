@@ -133,14 +133,15 @@ local function do_apply(s, mode)
   local hold = st.cfg.hold_ms / 1000
   local ramp = st.cfg.ramp_ms / 1000
   local endlen = st.cfg.end_ms / 1000
+  local fi, fo = st.cfg.fade_in_ms / 1000, st.cfg.fade_out_ms / 1000
   local out = {}
   for _, sp in ipairs(spans) do
     if mode == "whole" then
-      out[#out + 1] = { t0 = sp.t0, t1 = sp.t1 + hold }
+      out[#out + 1] = { t0 = sp.t0, t1 = sp.t1 + hold, fade_in = fi, fade_out = fo }
     elseif mode == "end" then
-      out[#out + 1] = { t0 = math.max(sp.t0, sp.t1 - endlen), t1 = sp.t1 + hold }
-    else -- remove
-      out[#out + 1] = { t0 = sp.t0, t1 = sp.t1 + math.max(hold, 0) }
+      out[#out + 1] = { t0 = math.max(sp.t0, sp.t1 - endlen), t1 = sp.t1 + hold, fade_in = fi, fade_out = fo }
+    else -- remove: the words plus anything up to hold + tail after them
+      out[#out + 1] = { t0 = sp.t0, t1 = sp.t1 + math.max(hold, 0) + fo }
     end
   end
   local op = (mode == "remove") and "remove" or "pulse"
@@ -379,6 +380,15 @@ local function draw_returns()
   ImGui.SetNextItemWidth(ctx, 140)
   rv, v = ImGui.SliderDouble(ctx, "Hold after word (ms)", st.cfg.hold_ms, 0, 2000, "%.0f")
   if rv then st.cfg.hold_ms = v C.set("hold_ms", v) end
+  ImGui.SetNextItemWidth(ctx, 140)
+  rv, v = ImGui.SliderDouble(ctx, "Fade in (ms)", st.cfg.fade_in_ms, 0, 1000, "%.0f")
+  if rv then st.cfg.fade_in_ms = v C.set("fade_in_ms", v) end
+  ImGui.SetNextItemWidth(ctx, 140)
+  rv, v = ImGui.SliderDouble(ctx, "Tail / fade out (ms)", st.cfg.fade_out_ms, 0, 4000, "%.0f")
+  if rv then st.cfg.fade_out_ms = v C.set("fade_out_ms", v) end
+  if ImGui.IsItemHovered(ctx) then
+    ImGui.SetTooltip(ctx, "After the word (and Hold), the send fades down to silence over this time\ninstead of switching off.")
+  end
   ImGui.SetNextItemWidth(ctx, 140)
   rv, v = ImGui.SliderDouble(ctx, "Edge ramp (ms)", st.cfg.ramp_ms, 0, 20, "%.1f")
   if rv then st.cfg.ramp_ms = v C.set("ramp_ms", v) end

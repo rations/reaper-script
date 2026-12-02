@@ -144,21 +144,36 @@ local function value_at(env, t)
   return v
 end
 
---[[ Write one pulse: send level `gain` from t0 to t1, closed (0) before and after, with `ramp` second edges.
-  Overlapping or touching pulses merge: if the envelope is already open just before t0 (or just after t1),
-  no closing point is written on that side. ]]
-function M.write_pulse(env, t0, t1, gain, ramp)
+--[[ Write one throw: send level `gain` from t0 to t1, closed (0) before and after.
+  fade_in:  seconds to rise from 0 to `gain`, starting at t0 (0 = a `ramp`-long edge just before t0).
+  fade_out: seconds to fall from `gain` to 0, starting at t1 (0 = a `ramp`-long edge just after t1).
+            The fall is even in dB (gain -> gain - 40 dB over 4 linear segments, then 0), which sounds like
+            a natural tail; only linear points (shape 0, as in a hand-drawn reference pulse) are written.
+  Overlapping or touching throws merge: if the envelope is already open just before the start (or just after
+  the end), no closing point is written on that side. ]]
+local TAIL_DB, TAIL_STEPS = 40, 4
+function M.write_pulse(env, t0, t1, gain, ramp, fade_in, fade_out)
+  fade_in, fade_out = fade_in or 0, fade_out or 0
   local mode = reaper.GetEnvelopeScalingMode(env)
-  local z = reaper.ScaleToEnvelopeMode(mode, 0)
-  local lvl = reaper.ScaleToEnvelopeMode(mode, gain)
-  local a, b = t0 - ramp, t1 + ramp
+  local function raw(g) return reaper.ScaleToEnvelopeMode(mode, g) end
+  local z, lvl = raw(0), raw(gain)
+  local a = (fade_in > 0) and t0 or (t0 - ramp)           -- first point (closed)
+  local top0 = (fade_in > 0) and (t0 + fade_in) or t0      -- fully open from here
+  if top0 > t1 then top0 = t1 end
+  local b = (fade_out > 0) and (t1 + fade_out) or (t1 + ramp) -- last point (closed)
   local open_before = value_at(env, a - EPS) > z + 1e-9
   local open_after = value_at(env, b + EPS) > z + 1e-9
   reaper.DeleteEnvelopePointRange(env, a - EPS, b + EPS)
   if reaper.CountEnvelopePoints(env) == 0 then reaper.InsertEnvelopePoint(env, 0, z, 0, 0, false, true) end
   if not open_before then reaper.InsertEnvelopePoint(env, a, z, 0, 0, false, true) end
-  reaper.InsertEnvelopePoint(env, t0, lvl, 0, 0, false, true)
+  reaper.InsertEnvelopePoint(env, top0, lvl, 0, 0, false, true)
   reaper.InsertEnvelopePoint(env, t1, lvl, 0, 0, false, true)
+  if fade_out > 0 and not open_after then
+    for k = 1, TAIL_STEPS - 1 do
+      local g = gain * 10 ^ (-(TAIL_DB * k / TAIL_STEPS) / 20)
+      reaper.InsertEnvelopePoint(env, t1 + fade_out * k / TAIL_STEPS, raw(g), 0, 0, false, true)
+    end
+  end
   if not open_after then reaper.InsertEnvelopePoint(env, b, z, 0, 0, false, true) end
   reaper.Envelope_SortPoints(env)
 end
@@ -201,7 +216,8 @@ function M.peek_env(src, send_idx)
 end
 
 --[[ Apply an operation to one send for a list of spans, as ONE undo step.
-  op = "pulse" (spans get pulses) or "remove". spans: { {t0=, t1=} } in project time. ]]
+  op = "pulse" (spans get throws) or "remove". spans: { {t0=, t1=, fade_in=, fade_out=} } in project time
+  (fade_in/fade_out in seconds, optional). ]]
 function M.apply(src, send_idx, dest_label, spans, op, gain, ramp, desc)
   reaper.Undo_BeginBlock()
   reaper.PreventUIRefresh(1)
@@ -209,7 +225,7 @@ function M.apply(src, send_idx, dest_label, spans, op, gain, ramp, desc)
   if env then
     for _, s in ipairs(spans) do
       if op == "remove" then M.remove_range(env, s.t0, s.t1, ramp)
-      else M.write_pulse(env, s.t0, s.t1, gain, ramp) end
+      else M.write_pulse(env, s.t0, s.t1, gain, ramp, s.fade_in, s.fade_out) end
     end
   end
   reaper.PreventUIRefresh(-1)
