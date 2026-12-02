@@ -59,6 +59,31 @@ end
 GAIN = 10 ^ (-3.4 / 20)
 S.write_pulse(env, t, t + 1, GAIN, 0.0005, 0, 1.0, 1, Fd.NATURAL)
 w("natural tail out %s", check("natural", t + 1, 1.0, function(x) return Fd.natural_gain(GAIN, x, mode) / GAIN end))
+-- user points: what REAPER plays vs what the throw editor draws (wave.draft_gain), across the whole throw
+local Wv = require("wave")
+for _, cfg in ipairs({ { 6, 6 }, { 1, Fd.NATURAL }, { 4, 3 } }) do
+  t = t + 6
+  local d = { a = t, b = t + 0.4, c = t + 1.4, d = t + 2.6, level_db = -3.4, in_shape = cfg[1], out_shape = cfg[2],
+    mode = mode, pts = { { sec = "in", x = 0.3, r = 0.8 }, { sec = "in", x = 0.7, r = 0.5 },
+      { sec = "hold", x = 0.5, r = 0.4 }, { sec = "out", x = 0.2, r = 1.2 }, { sec = "out", x = 0.6, r = 0.1 } } }
+  S.write_pulse(env, d.a, d.c, 10 ^ (d.level_db / 20), 0.0005, d.b - d.a, d.d - d.c, d.in_shape, d.out_shape, d.pts)
+  local worst_db, worst_amp, at = 0, 0, 0
+  local lvl = 10 ^ (d.level_db / 20)
+  for k = 0, 2600 do
+    local tt = d.a + k / 1000
+    local _, raw = reaper.Envelope_Evaluate(env, tt, 48000, 1)
+    local got = reaper.ScaleFromEnvelopeMode(mode, raw)
+    local want = Wv.draft_gain(d, tt)
+    local ea = math.abs(got - want) / lvl
+    if ea > worst_amp then worst_amp = ea end
+    if want > lvl * 0.01 then
+      local edb = math.abs(20 * math.log(math.max(got, 1e-9) / want, 10))
+      if edb > worst_db then worst_db, at = edb, tt - d.a end
+    end
+  end
+  w("points, shapes in=%d out=%d: max error %.3f dB (at %.3f s into the throw), %.4f of level", cfg[1], cfg[2],
+    worst_db, at, worst_amp)
+end
 w("points written in total: %d", reaper.CountEnvelopePoints(env))
 
 reaper.DeleteTrack(dest)

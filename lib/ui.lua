@@ -550,7 +550,8 @@ local function reset_draft()
   local spans = target_spans()
   if #spans ~= 1 then st.draft = nil return end
   local th = throw_for(spans[1], st.draft_mode)
-  st.draft = { a = th.t0, b = th.t0 + th.fade_in, c = th.t1, d = th.t1 + th.fade_out, level_db = st.cfg.level_db }
+  st.draft = { a = th.t0, b = th.t0 + th.fade_in, c = th.t1, d = th.t1 + th.fade_out, level_db = st.cfg.level_db,
+    pts = {} }
   local v0, v1 = math.min(spans[1].t0, th.t0) - 0.4, st.draft.d + 0.6
   if v1 - v0 < 1.5 then local m = (v0 + v1) / 2 v0, v1 = m - 0.75, m + 0.75 end
   st.view0, st.view1 = math.max(0, v0), v1
@@ -594,7 +595,7 @@ local function draw_wave_panel()
     local d = st.draft
     local desc = string.format("VocalFX: throw → %s", s.label)
     S.apply(st.src, s.idx, s.label, { { t0 = d.a, t1 = d.c, fade_in = d.b - d.a, fade_out = d.d - d.c,
-      in_shape = st.cfg.fade_in_shape, out_shape = st.cfg.fade_out_shape } }, "pulse",
+      in_shape = st.cfg.fade_in_shape, out_shape = st.cfg.fade_out_shape, pts = d.pts } }, "pulse",
       S.db_to_gain(d.level_db), st.cfg.ramp_ms / 1000, desc)
     st.msg = desc:gsub("^VocalFX: ", "")
     if st.cfg.audition then audition(d.a) end
@@ -605,6 +606,7 @@ local function draw_wave_panel()
   if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Play from the pre-roll before the throw") end
   ImGui.SameLine(ctx)
   if ImGui.Button(ctx, "Reset") then reset_draft() end
+  if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Back to the throw from the settings (removes your points)") end
   ImGui.EndDisabled(ctx)
   ImGui.SameLine(ctx)
   local playing = (reaper.GetPlayState() & 1) == 1
@@ -632,6 +634,13 @@ local function draw_wave_panel()
   ImGui.Text(ctx, "Tail shape")
   ImGui.SameLine(ctx)
   shape_picker("fade_out_shape", false)
+  local npts = #(d.pts or {})
+  ImGui.SameLine(ctx, 0, 18)
+  if npts > 0 then
+    if ImGui.SmallButton(ctx, string.format("Clear points (%d)", npts)) then d.pts = {} end
+  else
+    ImGui.TextDisabled(ctx, "Double-click the orange line to add a point")
+  end
   ImGui.TextDisabled(ctx, string.format("start %s · open %.0f ms · until %s · tail %.0f ms (%.2f beats) · level %.1f dB",
     fmt_time(d.a), (d.c - d.a) * 1000, fmt_time(d.c), (d.d - d.c) * 1000, Tm.qn_between(d.c, d.d), d.level_db))
   local env = s and S.peek_env(st.src, s.idx) or nil

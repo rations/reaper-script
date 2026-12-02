@@ -57,17 +57,32 @@ end
 
 local function db_of(g) return g > 1e-6 and 20 * math.log(g, 10) or -200 end
 
--- The draft throw's gain at time t (the shape sends.write_pulse writes; d.in_shape / d.out_shape as in fades.lua,
--- d.mode = the send envelope's scaling mode, needed to draw the natural tail exactly as REAPER plays it).
+-- Start and end time of a section of the draft ("in" = A->B, "hold" = B->C, "out" = C->D).
+local function bounds(d, sec)
+  if sec == "in" then return d.a, d.b elseif sec == "hold" then return d.b, d.c end
+  return d.c, d.d
+end
+M.bounds = bounds
+
+-- Build the draft's section curves (shapes and user points d.pts, as sends.write_pulse writes them;
+-- d.in_shape / d.out_shape as in fades.lua; d.mode = the send envelope's scaling mode, needed for the natural tail).
+function M.prepare(d)
+  local g = 10 ^ (d.level_db / 20)
+  d.fn = {}
+  for _, sec in ipairs({ "in", "hold", "out" }) do
+    d.fn[sec] = Fd.curve(Fd.base(sec, d.in_shape or 1, d.out_shape or Fd.NATURAL, g, d.mode or 1), Fd.nodes(d.pts, sec))
+  end
+end
+
+-- The draft throw's gain at time t.
 function M.draft_gain(d, t)
   local g = 10 ^ (d.level_db / 20)
   if t < d.a or t > d.d then return 0 end
-  if t < d.b then return (d.b > d.a) and g * Fd.fade_in(d.in_shape or 1, (t - d.a) / (d.b - d.a)) or g end
-  if t <= d.c then return g end
+  if not d.fn then M.prepare(d) end
+  if t < d.b then return (d.b > d.a) and g * d.fn["in"]((t - d.a) / (d.b - d.a)) or g end
+  if t <= d.c then return (d.c > d.b) and g * d.fn.hold((t - d.b) / (d.c - d.b)) or g end
   if d.d <= d.c then return 0 end
-  local x = (t - d.c) / (d.d - d.c)
-  if (d.out_shape or Fd.NATURAL) == Fd.NATURAL then return Fd.natural_gain(g, x, d.mode or 1) end
-  return g * Fd.fade_out(d.out_shape, x)
+  return g * d.fn.out((t - d.c) / (d.d - d.c))
 end
 
 --[[ Draw the editor and handle dragging.
@@ -172,6 +187,8 @@ function M.draw(p)
   local changed = false
   local d = p.draft
   if d then
+    d.pts = d.pts or {}
+    M.prepare(d)
     local px, py
     for c = 0, cols do
       local yy = gy(M.draft_gain(d, xt(x0 + c)))
@@ -184,10 +201,72 @@ function M.draw(p)
       local col = (M.dragging == name) and 0xFFFFFFFF or 0xFFB040FF
       ImGui.DrawList_AddCircleFilled(dl, tx(hv[1]), gy(hv[2]) + ((hv[2] == 0) and -4 or 0), 5, col)
     end
+    -- user points (double-click the line to add; drag; double-click or right-click to delete)
+    local function pt_screen(q)
+      local s0, s1 = bounds(d, q.sec)
+      return tx(s0 + q.x * (s1 - s0)), gy(q.r * gtop)
+    end
+    local function point_at(mx, my)
+      local best_i, best_d = nil, 8
+      for i, q in ipairs(d.pts) do
+        local s0, s1 = bounds(d, q.sec)
+        if s1 > s0 then
+          local qx, qy = pt_screen(q)
+          local dd = math.max(math.abs(mx - qx), math.abs(my - qy))
+          if dd < best_d then best_i, best_d = i, dd end
+        end
+      end
+      return best_i
+    end
+    for _, q in ipairs(d.pts) do
+      local s0, s1 = bounds(d, q.sec)
+      if s1 > s0 then
+        local qx, qy = pt_screen(q)
+        ImGui.DrawList_AddCircleFilled(dl, qx, qy, 4.5, (M.drag_pt == q and M.dragging == "pt") and 0xFFFFFFFF or 0xFFE0B0FF)
+        ImGui.DrawList_AddCircle(dl, qx, qy, 4.5, 0x000000FF, 0, 1)
+      end
+    end
+    local skip = false
+    if hovered then
+      local mx, my = ImGui.GetMousePos(ctx)
+      local i = point_at(mx, my)
+      if ImGui.IsMouseDoubleClicked(ctx, 0) then
+        skip = true
+        if i then
+          table.remove(d.pts, i)
+          M.dragging = "none"
+          changed = true
+        else
+          local t = xt(mx)
+          if t > d.a and t < d.d then
+            local sec = (t < d.b and "in") or (t <= d.c and "hold") or "out"
+            local s0, s1 = bounds(d, sec)
+            if s1 > s0 then
+              local x = (t - s0) / (s1 - s0)
+              local q = { sec = sec, x = x, r = d.fn[sec](x) }
+              d.pts[#d.pts + 1] = q
+              M.dragging, M.drag_pt = "pt", q
+              M.grab = { mx = mx, my = my, x = q.x, r = q.r }
+              changed = true
+            end
+          end
+        end
+      elseif i and ImGui.IsMouseClicked(ctx, 1) then
+        table.remove(d.pts, i)
+        changed = true
+      elseif i and not active then
+        ImGui.SetTooltip(ctx, "Drag to move this point.\nDouble-click or right-click to delete it.")
+      end
+    end
     -- start dragging
-    if activated then
+    if activated and not skip then
       local mx, my = ImGui.GetMousePos(ctx)
       local best, bestd = nil, 9
+      local pi = point_at(mx, my)
+      if pi then
+        best, bestd, M.drag_pt = "pt", 0, d.pts[pi]
+        M.grab = { mx = mx, my = my, x = d.pts[pi].x, r = d.pts[pi].r }
+      end
       for name, hv in pairs(hs) do
         local dx = math.abs(mx - tx(hv[1]))
         local dy = math.abs(my - gy(hv[2]))
@@ -215,6 +294,24 @@ function M.draw(p)
         d.d = math.max(t, o.c)
       elseif M.dragging == "level" then
         d.level_db = math.max(DB_MIN, math.min(DB_MAX, yg(my)))
+      elseif M.dragging == "pt" then
+        -- move a user point within its section, between its neighbours
+        local q = M.drag_pt
+        local s0, s1 = bounds(d, q.sec)
+        if s1 > s0 then
+          local lo, hi = 0.002, 0.998
+          for _, o in ipairs(d.pts) do
+            if o ~= q and o.sec == q.sec then
+              if o.x < q.x then lo = math.max(lo, o.x + 0.002) else hi = math.min(hi, o.x - 0.002) end
+            end
+          end
+          -- relative to where the point was grabbed, so it does not jump on the first click
+          local tg = s0 + M.grab.x * (s1 - s0) + (mx - M.grab.mx) / w * (v1 - v0)
+          if p.snap then tg = reaper.SnapToGrid(0, tg) end
+          if lo <= hi then q.x = math.max(lo, math.min(hi, (tg - s0) / (s1 - s0))) end
+          local gain = M.grab.r * gtop + (M.grab.my - my) / h * vtop
+          q.r = math.max(0, math.min(vtop, gain)) / gtop
+        end
       elseif M.dragging == "cursor" then
         if playing then M.cursor_preview = t else reaper.SetEditCurPos(t, false, false) end
         changed = false
@@ -224,7 +321,8 @@ function M.draw(p)
         if c - a > 0.01 then d.a, d.b, d.c, d.d = a, math.min(a + fin, c), c, c + tail end
       end
       changed = true
-      if M.dragging == "level" then ImGui.SetMouseCursor(ctx, ImGui.MouseCursor_ResizeNS)
+      if M.dragging == "pt" then ImGui.SetMouseCursor(ctx, ImGui.MouseCursor_ResizeAll)
+      elseif M.dragging == "level" then ImGui.SetMouseCursor(ctx, ImGui.MouseCursor_ResizeNS)
       else ImGui.SetMouseCursor(ctx, ImGui.MouseCursor_ResizeEW) end
     end
   end

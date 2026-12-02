@@ -128,6 +128,46 @@ function M.inner_points(f, level, mode, len)
   return pts
 end
 
+-- A throw has three sections: "in" (fade-in, A->B), "hold" (B->C, flat at the level) and "out" (tail, C->D).
+-- Base curve of a section, as a gain fraction of the throw level at x (0..1 across the section).
+-- level/mode are needed for the natural tail, whose real curve depends on the envelope's scaling.
+function M.base(sec, in_shape, out_shape, level, mode)
+  if sec == "in" then return function(x) return M.fade_in(in_shape, x) end end
+  if sec == "out" then
+    if out_shape == M.NATURAL then return function(x) return M.natural_gain(level, x, mode) / level end end
+    return function(x) return M.fade_out(out_shape, x) end
+  end
+  return function() return 1 end
+end
+
+-- The user's points in one section, sorted by x. pts = { {sec=, x=0..1, r=gain fraction of the level}, ... }
+function M.nodes(pts, sec)
+  local out = {}
+  for _, q in ipairs(pts or {}) do if q.sec == sec then out[#out + 1] = q end end
+  table.sort(out, function(p1, p2) return p1.x < p2.x end)
+  return out
+end
+
+-- Curve of a section through the user's points. Between two neighbouring points the base curve's own piece is
+-- stretched to meet them, so a point added on the line changes nothing, and moving it bends the curve around it
+-- while keeping the chosen shape (all base curves are monotonic; a flat piece falls back to a straight line).
+function M.curve(base, nodes)
+  if not nodes or #nodes == 0 then return base end
+  local xs, rs = { 0 }, { base(0) }
+  for _, q in ipairs(nodes) do xs[#xs + 1] = q.x rs[#rs + 1] = q.r end
+  xs[#xs + 1] = 1 rs[#rs + 1] = base(1)
+  return function(x)
+    local i = 1
+    while i < #xs - 1 and x > xs[i + 1] do i = i + 1 end
+    local x0, x1, r0, r1 = xs[i], xs[i + 1], rs[i], rs[i + 1]
+    if x1 <= x0 then return r1 end
+    local b0, b1 = base(x0), base(x1)
+    local u
+    if math.abs(b1 - b0) > 1e-4 then u = (base(x) - b0) / (b1 - b0) else u = (x - x0) / (x1 - x0) end
+    return r0 + (r1 - r0) * u
+  end
+end
+
 -- Draw a small picture of a shape (like REAPER's fade menu) into rect x0,y0 - x1,y1. rising = fade-in.
 function M.draw_icon(ImGui, dl, x0, y0, x1, y1, shape, rising, col_bg, col_fill, col_line)
   ImGui.DrawList_AddRectFilled(dl, x0, y0, x1, y1, col_bg)
