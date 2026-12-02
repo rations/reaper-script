@@ -50,7 +50,11 @@ UI.init(ImGui)
 local function loop()
   local ok2, open = pcall(UI.frame)
   if not ok2 then
-    reaper.ShowConsoleMsg("VocalFX error: " .. tostring(open) .. "\n")
+    local msg = "VocalFX error: " .. tostring(open) .. "\n"
+    reaper.ShowConsoleMsg(msg)
+    -- also keep it in a file (useful when testing remotely)
+    local f = io.open(reaper.GetResourcePath() .. "/Data/VocalFX/vocalfx-error.log", "a")
+    if f then f:write(os.date("%Y-%m-%d %H:%M:%S "), msg) f:close() end
     return
   end
   if open then reaper.defer(loop) end
