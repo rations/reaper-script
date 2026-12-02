@@ -162,16 +162,22 @@ local function do_remove(s)
   local spans, kind = target_spans()
   if #spans == 0 then st.msg = "Select words, or make a time selection in REAPER." return end
   local ramp = st.cfg.ramp_ms / 1000
+  local env = S.peek_env(st.src, s.idx)
   local out = {}
   for _, sp in ipairs(spans) do
+    -- the word's own throw as it is now (moved start, longer tail...), and at least the default length after it
     local c = sp.t1 + L("hold", sp.t1)
-    out[#out + 1] = { t0 = sp.t0, t1 = c + L("fade_out", c) }
+    local t0, t1 = sp.t0, c + L("fade_out", c)
+    local rec = env and Th.find(st.src, s.dest, env, sp.t0, sp.t1)
+    if rec then t0, t1 = math.min(t0, rec.a), math.max(t1, rec.d) end
+    out[#out + 1] = { t0 = t0, t1 = t1 }
   end
   local desc = string.format("VocalFX: Remove → %s (%d %s)", s.label, #out, #out == 1 and "span" or "spans")
   if S.apply(st.src, s.idx, s.label, out, "remove", S.db_to_gain(st.cfg.level_db), ramp, desc) then
     st.msg = desc:gsub("^VocalFX: ", "") .. " — on " .. kind
-    Th.record(st.src, s.dest, S.peek_env(st.src, s.idx), {}) -- forget the throws that are gone
-    st.draft_sig, st.draft_tsig = nil, nil -- the throw editor reloads
+    Th.record(st.src, s.dest, S.peek_env(st.src, s.idx), {}) -- (records no longer in the envelope are not found)
+    st.draft_sig, st.draft_tsig = nil, nil -- the throw editor reloads: no throw there now
+    st.keep_view = true
   else
     st.msg = "Could not get the send's volume envelope."
   end
@@ -556,12 +562,16 @@ local function draw_this_throw()
     return false
   end
   local s = find_send(st.wave_send)
-  if d.loaded then
-    ImGui.TextColored(ctx, COL_PULSED, string.format("Throw on %s", s and s.label or "?"))
-  else
-    ImGui.TextDisabled(ctx, string.format("New throw on %s: not written yet (any change here writes it)",
-      s and s.label or "?"))
+  if not d.loaded then
+    ImGui.TextWrapped(ctx, string.format("No throw here on %s.", s and s.label or "?"))
+    ImGui.BeginDisabled(ctx, s == nil)
+    if ImGui.Button(ctx, "Add throw##t") then st.add_throw = true end
+    ImGui.EndDisabled(ctx)
+    ImGui.SameLine(ctx)
+    ImGui.TextDisabled(ctx, "(from the defaults), or drag across the waveform")
+    return false
   end
+  ImGui.TextColored(ctx, COL_PULSED, string.format("Throw on %s", s and s.label or "?"))
   local vals = Dv.values(d)
   local act = false
   local function done_item(tip)
@@ -837,6 +847,25 @@ local function commit(d, s)
   refresh(true)
 end
 
+-- Delete one throw (right-click > Delete throw in the throw editor): the send is closed over its whole span A..D
+-- (as it is in the envelope), one undo step. r = the draft being edited or another throw on the return.
+local function delete_throw(r, s)
+  Pv.stop()
+  local a, d = r.a, r.d
+  if r.applied then a, d = r.applied.a, r.applied.d end -- the version in the envelope
+  local desc = string.format("VocalFX: delete throw → %s", s.label)
+  if S.apply(st.src, s.idx, s.label, { { t0 = a, t1 = d } }, "remove", 1, st.cfg.ramp_ms / 1000, desc) then
+    st.msg = desc:gsub("^VocalFX: ", "")
+  else
+    st.msg = "Could not get the send's volume envelope."
+  end
+  if r == st.draft then -- the throw editor reloads (no throw there now); another throw just goes from the waveform
+    st.draft_sig, st.draft_tsig = nil, nil
+    st.keep_view = true
+  end
+  refresh(true)
+end
+
 local function draw_wave_panel()
   if not st.src then Pv.stop() return end
   -- A new target reloads the editor. Changed defaults (right panel, "Defaults for new throws") only remake a
@@ -913,6 +942,13 @@ local function draw_wave_panel()
 
   local d = st.draft
   if not d or not s then Pv.stop() end
+  if st.add_throw then -- "Add throw" (here or in "This throw" on the right): the new throw as it is, one undo step
+    st.add_throw = nil
+    if d and not d.loaded and s then
+      commit(d, s)
+      st.base_key = nil
+    end
+  end
   if not d then
     ImGui.TextDisabled(ctx, "Select one word, a run of neighbouring words, or Shift+drag a time selection in the ruler " ..
       "above the waveform (or make one in REAPER) to shape a throw here.")
@@ -921,6 +957,20 @@ local function draw_wave_panel()
       st.view0 = math.max(0, cur - 0.5)
       st.view1, st.view_set = st.view0 + 3, true
     end
+  elseif not d.loaded then
+    -- no throw on this word / time selection: nothing is drawn until one is added
+    ImGui.AlignTextToFramePadding(ctx)
+    ImGui.TextDisabled(ctx, string.format("No throw here on %s.", s and s.label or "?"))
+    ImGui.SameLine(ctx)
+    ImGui.BeginDisabled(ctx, s == nil)
+    if ImGui.Button(ctx, "Add throw") then st.add_throw = true end
+    ImGui.EndDisabled(ctx)
+    if ImGui.IsItemHovered(ctx) then
+      ImGui.SetTooltip(ctx, "Write a throw over the whole word (or time selection), made from\n" ..
+        "\"Defaults for new throws\" on the right. Cmd+Z undoes.")
+    end
+    ImGui.SameLine(ctx)
+    ImGui.TextDisabled(ctx, "or drag across the waveform to draw one")
   else
     ImGui.AlignTextToFramePadding(ctx)
     ImGui.Text(ctx, "Fade-in shape")
@@ -937,26 +987,11 @@ local function draw_wave_panel()
     else
       ImGui.TextDisabled(ctx, "Double-click the orange line to add a point")
     end
-    if d.loaded then
-      ImGui.TextColored(ctx, COL_PULSED, string.format("Throw on %s", s and s.label or "?"))
-      if ImGui.IsItemHovered(ctx) then
-        ImGui.SetTooltip(ctx, "This is the throw in the envelope, as you last left it.\n" ..
-          "Every change here is written straight away (one undo step each; Cmd+Z undoes).")
-      end
-    else
-      ImGui.TextDisabled(ctx, "New throw")
-      if ImGui.IsItemHovered(ctx) then
-        ImGui.SetTooltip(ctx, "Made from the settings on the right; not in the envelope yet.\n" ..
-          "It is written as soon as you change anything here, or with \"Write it\".")
-      end
-      ImGui.SameLine(ctx)
-      ImGui.BeginDisabled(ctx, s == nil)
-      if ImGui.SmallButton(ctx, "Write it") then
-        commit(d, s) -- as it is; one undo step (the frame after takes it as what is in the envelope)
-        st.base_key = nil
-      end
-      ImGui.EndDisabled(ctx)
-      if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Write this throw to the envelope as it is") end
+    ImGui.TextColored(ctx, COL_PULSED, string.format("Throw on %s", s and s.label or "?"))
+    if ImGui.IsItemHovered(ctx) then
+      ImGui.SetTooltip(ctx, "This is the throw in the envelope, as you last left it.\n" ..
+        "Every change here is written straight away (one undo step each; Cmd+Z undoes).\n" ..
+        "Right-click it in the waveform to delete it.")
     end
     ImGui.SameLine(ctx)
     ImGui.TextDisabled(ctx, string.format("start %s · open %.0f ms · until %s · tail %.0f ms (%.2f beats) · level %s dB",
@@ -1024,7 +1059,7 @@ local function draw_wave_panel()
     end
   end
   Wv.draw({ ImGui = ImGui, ctx = ctx, track = st.src, words = st.words, view0 = st.view0, view1 = st.view1,
-    draft = d, env = env, throws = others, sel = tb > ta and { ta, tb } or nil, snap = st.cfg.snap, top_db = top_db,
+    draft = d, draft_hidden = d ~= nil and not d.loaded, env = env, throws = others, sel = tb > ta and { ta, tb } or nil, snap = st.cfg.snap, top_db = top_db,
     height = math.max(80, select(2, ImGui.GetContentRegionAvail(ctx)) - 4) })
   -- the ruler's tabs set REAPER's time selection, live while dragging (the loop points follow it when REAPER's
   -- "loop points linked to time selection" is on, as by default). Words no longer matching it are deselected
@@ -1032,6 +1067,13 @@ local function draw_wave_panel()
   if Wv.sel_drag then reaper.GetSet_LoopTimeRange(true, false, Wv.sel_drag[1], Wv.sel_drag[2], false) end
   -- hand scroll in the ruler: the waveform moves with the mouse
   if Wv.pan_view then st.view0, st.view1 = Wv.pan_view[1], Wv.pan_view[2] Wv.pan_view = nil end
+  -- right-click > Delete throw in the waveform
+  if Wv.delete then
+    local r = Wv.delete
+    Wv.delete = nil
+    if s then delete_throw(r, s) end
+    return
+  end
   -- a throw clicked in the waveform: its words (or its time selection) become the target, so it is loaded here
   if Wv.pick then
     local r = Wv.pick
@@ -1083,13 +1125,12 @@ local function draw_wave_panel()
       if Pv.active() then Pv.stop() end -- a drag that ended where it started
       -- after Undo/Redo (or a change in REAPER) show the version that is in the envelope now
       local now = reaper.time_precise()
-      if d.loaded and now - (st.undo_check or 0) > 0.5 then
+      -- (also when there is no throw here: Undo of a Delete / Remove brings it back)
+      if now - (st.undo_check or 0) > 0.5 then
         st.undo_check = now
         local sp = target_spans()[1]
         local rec = sp and Th.find(st.src, s.dest, S.peek_env(st.src, s.idx), sp.t0, sp.t1)
-        if not rec then
-          reset_draft()
-        elseif not Th.same(rec, d) then
+        if (d.loaded and (not rec or not Th.same(rec, d))) or (not d.loaded and rec) then
           local v0, v1 = st.view0, st.view1
           reset_draft()
           st.view0, st.view1 = v0, v1

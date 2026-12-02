@@ -108,9 +108,12 @@ end
 
 --[[ Draw the editor and handle dragging.
   p = { ImGui=, ctx=, track=, words=, view0=, view1=, draft={a,b,c,d,level_db}|nil, env=existing envelope|nil,
-        sel={t0, t1}|nil (REAPER's time selection), snap=bool, height=number }
+        sel={t0, t1}|nil (REAPER's time selection), snap=bool, height=number,
+        draft_hidden=bool (the draft is not in the envelope: it is not drawn and has no handles; a drag across the
+        waveform draws it, which writes it) }
   Outputs for the caller: M.rdrag (ruler being dragged), M.sel_drag / M.sel_done (time selection from the ruler),
-  M.pan_view = {v0, v1} (hand scroll in the ruler; the caller takes it as its view and clears it).
+  M.pan_view = {v0, v1} (hand scroll in the ruler; the caller takes it as its view and clears it),
+  M.delete = the draft or one of p.throws, chosen with right-click > Delete throw (the caller deletes it).
   Returns true if the draft changed. ]]
 function M.draw(p)
   local ImGui, ctx = p.ImGui, p.ctx
@@ -278,8 +281,10 @@ function M.draw(p)
   end
   -- other throws on this return (p.throws, not the one being edited): hover one on the envelope line to light it
   -- up, click it to edit it (M.pick, read by the caller)
+  local menu_open = ImGui.IsPopupOpen(ctx, "throwmenu")
   local hot = (M.dragging == "pick") and M.pick_cand or nil
-  if not hot and hovered and (activated or not active) and p.throws and p.env then
+  if menu_open and M.menu_target and M.menu_target ~= p.draft then hot = M.menu_target end
+  if not hot and not menu_open and hovered and (activated or not active) and p.throws and p.env then
     local mx, my = ImGui.GetMousePos(ctx)
     local t = xt(mx)
     local _, raw = reaper.Envelope_Evaluate(p.env, t, 48000, 1)
@@ -302,18 +307,22 @@ function M.draw(p)
   end
   -- draft throw (bright) with handles
   local changed = false
+  local rc_point = false -- this right-click deleted a point
   local d = p.draft
   if d then
     d.pts = d.pts or {}
     M.prepare(d)
-    local px, py
-    for c = 0, cols do
-      local yy = gy(M.draft_gain(d, xt(x0 + c)))
-      if px then ImGui.DrawList_AddLine(dl, px, py, x0 + c, yy, 0xFFB040FF, 2) end
-      px, py = x0 + c, yy
-    end
+    local hidden = p.draft_hidden and M.dragging ~= "new" -- not in the envelope (yet): nothing to show or grab
     local gtop = 10 ^ (d.level_db / 20)
-    local hs = { a = { d.a, 0 }, b = { d.b, gtop }, c = { d.c, gtop }, d = { d.d, 0 } }
+    local hs = hidden and {} or { a = { d.a, 0 }, b = { d.b, gtop }, c = { d.c, gtop }, d = { d.d, 0 } }
+    if not hidden then
+      local px, py
+      for c = 0, cols do
+        local yy = gy(M.draft_gain(d, xt(x0 + c)))
+        if px then ImGui.DrawList_AddLine(dl, px, py, x0 + c, yy, 0xFFB040FF, 2) end
+        px, py = x0 + c, yy
+      end
+    end
     for name, hv in pairs(hs) do
       local col = (M.dragging == name) and 0xFFFFFFFF or 0xFFB040FF
       ImGui.DrawList_AddCircleFilled(dl, tx(hv[1]), gy(hv[2]) + ((hv[2] == 0) and -4 or 0), 5, col)
@@ -324,6 +333,7 @@ function M.draw(p)
       return tx(s0 + q.x * (s1 - s0)), gy(q.r * gtop)
     end
     local function point_at(mx, my)
+      if hidden then return nil end
       local best_i, best_d = nil, 8
       for i, q in ipairs(d.pts) do
         local s0, s1 = bounds(d, q.sec)
@@ -335,7 +345,7 @@ function M.draw(p)
       end
       return best_i
     end
-    for _, q in ipairs(d.pts) do
+    for _, q in ipairs(hidden and {} or d.pts) do
       local s0, s1 = bounds(d, q.sec)
       if s1 > s0 then
         local qx, qy = pt_screen(q)
@@ -347,7 +357,7 @@ function M.draw(p)
     if hovered then
       local mx, my = ImGui.GetMousePos(ctx)
       local i = point_at(mx, my)
-      if ImGui.IsMouseDoubleClicked(ctx, 0) then
+      if ImGui.IsMouseDoubleClicked(ctx, 0) and not hidden then
         skip = true
         if i then
           table.remove(d.pts, i)
@@ -370,11 +380,13 @@ function M.draw(p)
         end
       elseif i and ImGui.IsMouseClicked(ctx, 1) then
         table.remove(d.pts, i)
-        changed = true
+        changed, rc_point = true, true
       elseif i and not active then
         ImGui.SetTooltip(ctx, "Drag to move this point.\nDouble-click or right-click to delete it.")
       elseif hot and not active then
-        ImGui.SetTooltip(ctx, "Click to edit this throw")
+        ImGui.SetTooltip(ctx, "Click to edit this throw\nRight-click: delete it")
+      elseif hidden and not active and not menu_open then
+        ImGui.SetTooltip(ctx, "No throw here yet: drag across the waveform to draw one")
       end
     end
     -- start dragging
@@ -391,7 +403,7 @@ function M.draw(p)
         local dy = math.abs(my - gy(hv[2]))
         if dx < bestd and dy < 20 then best, bestd = name, dx end
       end
-      if not best and mx > tx(d.b) and mx < tx(d.c) and math.abs(my - gy(gtop)) < 8 then best = "level" end
+      if not best and not hidden and mx > tx(d.b) and mx < tx(d.c) and math.abs(my - gy(gtop)) < 8 then best = "level" end
       if not best and math.abs(mx - tx(reaper.GetCursorPosition())) < 5 then best = "cursor" end
       if not best and hot then best, M.pick_cand = "pick", hot end
       M.dragging = best or "new"
@@ -451,7 +463,26 @@ function M.draw(p)
       else ImGui.SetMouseCursor(ctx, ImGui.MouseCursor_ResizeEW) end
     end
   end
-  if not d and hovered and hot and not active then ImGui.SetTooltip(ctx, "Click to edit this throw") end
+  if not d and hovered and hot and not active then ImGui.SetTooltip(ctx, "Click to edit this throw\nRight-click: delete it") end
+  -- right-click on a throw (the one being edited, or another one on this return): a menu to delete it.
+  -- A right-click on a point deletes the point instead (above).
+  if hovered and not active and ImGui.IsMouseClicked(ctx, 1) then
+    local t = xt(ImGui.GetMousePos(ctx))
+    local target
+    if d and not p.draft_hidden and t >= d.a and t <= d.d then target = d
+    else target = hot end
+    if not target and p.throws then
+      for _, r in ipairs(p.throws) do if t >= r.a and t <= r.d then target = r break end end
+    end
+    if target and not rc_point then
+      M.menu_target = target
+      ImGui.OpenPopup(ctx, "throwmenu")
+    end
+  end
+  if ImGui.BeginPopup(ctx, "throwmenu") then
+    if ImGui.MenuItem(ctx, "Delete throw") then M.delete = M.menu_target end
+    ImGui.EndPopup(ctx)
+  end
   if not d and activated and hot then M.dragging, M.pick_cand, M.press_x = "pick", hot, ImGui.GetMousePos(ctx) end
   if not d and active and M.dragging == "pick" and math.abs(ImGui.GetMousePos(ctx) - M.press_x) >= 3 then
     M.dragging = "none"
