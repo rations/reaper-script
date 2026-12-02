@@ -1,0 +1,222 @@
+-- VocalFX: sends from a source track to FX-return tracks, and pulses on each send's volume envelope.
+--
+-- Verified on REAPER 7.61 (Mac):
+-- * GetTrackSendInfo_Value(src, 0, i, "P_ENV:<VOLENV") returns the envelope (userdata) even for a new send;
+--   it starts inactive with no points.
+-- * Activating it adds a point at t=0 with gain 1 (0 dB). A freshly activated envelope therefore gets a
+--   0 baseline instead (like a hand-drawn reference pulse), so the send stays closed outside pulses.
+-- * Send volume envelopes use fader scaling: API point values are raw fader units (0 dB = 716.2178),
+--   the .rpp file stores linear gain. Always convert with ScaleToEnvelopeMode(mode, gain).
+-- * The pulse written below produces exactly a hand-drawn reference chunk
+--   (PT t0-ramp 0 / PT t0 g / PT t1 g / PT t1+ramp 0).
+
+local M = {}
+
+local HAS_ENV_STRING = reaper.APIExists("GetSetEnvelopeInfo_String") -- ACTIVE/VISIBLE attributes need v7.19+
+local EPS = 1e-7
+
+function M.db_to_gain(db) return 10 ^ (db / 20) end
+
+function M.track_label(tr)
+  if not tr or not reaper.ValidatePtr2(0, tr, "MediaTrack*") then return "?" end
+  local num = math.floor(reaper.GetMediaTrackInfo_Value(tr, "IP_TRACKNUMBER"))
+  local _, name = reaper.GetTrackName(tr)
+  return string.format("%d: %s", num, name)
+end
+
+function M.fx_names(tr)
+  local names = {}
+  for fx = 0, reaper.TrackFX_GetCount(tr) - 1 do
+    local _, n = reaper.TrackFX_GetFXName(tr, fx)
+    n = n:gsub("^%u+%d?i?:%s*", ""):gsub("%s*%(.-%)$", "") -- "VST: ReaDelay (Cockos)" -> "ReaDelay"
+    names[#names + 1] = n
+  end
+  return names
+end
+
+-- Check that every FX on a return track is 100% wet. Returns a list of problems (empty = OK).
+-- Rules: a parameter named "Dry" must be at -inf (ReaDelay, ReaVerb, ...); a parameter named "Wet", "Mix" or
+-- "Dry/Wet" whose value is shown as a plain percentage must be 100. dB-valued "Wet" params are ignored.
+function M.wet_problems(tr)
+  local probs = {}
+  for fx = 0, reaper.TrackFX_GetCount(tr) - 1 do
+    if reaper.TrackFX_GetEnabled(tr, fx) then
+      local _, fxname = reaper.TrackFX_GetFXName(tr, fx)
+      for p = 0, reaper.TrackFX_GetNumParams(tr, fx) - 1 do
+        local _, pn = reaper.TrackFX_GetParamName(tr, fx, p)
+        local lp = pn:lower()
+        if lp == "dry" or lp == "wet" or lp == "mix" or lp == "dry/wet" or lp == "wet/dry" then
+          local _, f = reaper.TrackFX_GetFormattedParamValue(tr, fx, p)
+          if lp == "dry" then
+            if not f:lower():find("inf") and reaper.TrackFX_GetParamNormalized(tr, fx, p) > 0 then
+              probs[#probs + 1] = { fx = fx, param = p, text = string.format("%s: Dry = %s", fxname, f), fixable = true }
+            end
+          else
+            local n = tonumber(f:match("^%s*(%d+%.?%d*)%s*%%?%s*$") or "")
+            if n and n < 99.5 then
+              probs[#probs + 1] = { fx = fx, param = p, text = string.format("%s: %s = %s", fxname, pn, f), fixable = false }
+            end
+          end
+        end
+      end
+    end
+  end
+  return probs
+end
+
+-- Set every fixable "Dry" parameter to -inf (normalized 0). One undo step.
+function M.make_wet(tr)
+  local probs = M.wet_problems(tr)
+  reaper.Undo_BeginBlock()
+  for _, pr in ipairs(probs) do
+    if pr.fixable then reaper.TrackFX_SetParamNormalized(tr, pr.fx, pr.param, 0) end
+  end
+  reaper.Undo_EndBlock("VocalFX: make return 100% wet", -1)
+end
+
+-- All sends of src to other tracks: { {idx=, dest=, label=, fx=} }
+function M.list(src)
+  local out = {}
+  for i = 0, reaper.GetTrackNumSends(src, 0) - 1 do
+    local dest = reaper.GetTrackSendInfo_Value(src, 0, i, "P_DESTTRACK")
+    if dest and reaper.ValidatePtr2(0, dest, "MediaTrack*") then
+      out[#out + 1] = { idx = i, dest = dest, label = M.track_label(dest), fx = M.fx_names(dest) }
+    end
+  end
+  return out
+end
+
+-- Tracks that could become a new return for src (every other track that src doesn't already send to).
+function M.candidates(src)
+  local have = {}
+  for _, s in ipairs(M.list(src)) do have[s.dest] = true end
+  local out = {}
+  for i = 0, reaper.CountTracks(0) - 1 do
+    local tr = reaper.GetTrack(0, i)
+    if tr ~= src and not have[tr] then out[#out + 1] = tr end
+  end
+  return out
+end
+
+function M.add_send(src, dest)
+  reaper.Undo_BeginBlock()
+  local idx = reaper.CreateTrackSend(src, dest)
+  reaper.Undo_EndBlock("VocalFX: add send to " .. M.track_label(dest), -1)
+  return idx
+end
+
+local function env_is_active(env)
+  if HAS_ENV_STRING then
+    local _, v = reaper.GetSetEnvelopeInfo_String(env, "ACTIVE", "", false)
+    return v == "1"
+  end
+  local _, chunk = reaper.GetEnvelopeStateChunk(env, "", false)
+  return chunk:match("\nACT 1") ~= nil
+end
+
+-- Return the send's volume envelope, active and visible. A newly activated envelope gets a 0 baseline.
+function M.get_env(src, send_idx)
+  local env = reaper.GetTrackSendInfo_Value(src, 0, send_idx, "P_ENV:<VOLENV")
+  if not env or not reaper.ValidatePtr2(0, env, "TrackEnvelope*") then return nil end
+  if not env_is_active(env) then
+    if HAS_ENV_STRING then
+      reaper.GetSetEnvelopeInfo_String(env, "ACTIVE", "1", true)
+      reaper.GetSetEnvelopeInfo_String(env, "VISIBLE", "1", true)
+      reaper.GetSetEnvelopeInfo_String(env, "ARM", "1", true)
+      local mode = reaper.GetEnvelopeScalingMode(env)
+      reaper.DeleteEnvelopePointRange(env, -1, math.huge)
+      reaper.InsertEnvelopePoint(env, 0, reaper.ScaleToEnvelopeMode(mode, 0), 0, 0, false, true)
+      reaper.Envelope_SortPoints(env)
+    else
+      -- REAPER < 7.19: edit the envelope's state chunk (points in the chunk are linear gain).
+      local _, chunk = reaper.GetEnvelopeStateChunk(env, "", false)
+      chunk = chunk:gsub("\nACT [^\n]*", "\nACT 1 -1"):gsub("\nVIS [^\n]*", "\nVIS 1 1 1"):gsub("\nARM [^\n]*", "\nARM 1")
+      chunk = chunk:gsub("\nPT [^\n]*", "")
+      chunk = chunk:gsub("\n>%s*$", "\nPT 0 0 0\n>\n")
+      reaper.SetEnvelopeStateChunk(env, chunk, false)
+    end
+  end
+  return env
+end
+
+local function value_at(env, t)
+  local _, v = reaper.Envelope_Evaluate(env, t, 48000, 1)
+  return v
+end
+
+--[[ Write one pulse: send level `gain` from t0 to t1, closed (0) before and after, with `ramp` second edges.
+  Overlapping or touching pulses merge: if the envelope is already open just before t0 (or just after t1),
+  no closing point is written on that side. ]]
+function M.write_pulse(env, t0, t1, gain, ramp)
+  local mode = reaper.GetEnvelopeScalingMode(env)
+  local z = reaper.ScaleToEnvelopeMode(mode, 0)
+  local lvl = reaper.ScaleToEnvelopeMode(mode, gain)
+  local a, b = t0 - ramp, t1 + ramp
+  local open_before = value_at(env, a - EPS) > z + 1e-9
+  local open_after = value_at(env, b + EPS) > z + 1e-9
+  reaper.DeleteEnvelopePointRange(env, a - EPS, b + EPS)
+  if reaper.CountEnvelopePoints(env) == 0 then reaper.InsertEnvelopePoint(env, 0, z, 0, 0, false, true) end
+  if not open_before then reaper.InsertEnvelopePoint(env, a, z, 0, 0, false, true) end
+  reaper.InsertEnvelopePoint(env, t0, lvl, 0, 0, false, true)
+  reaper.InsertEnvelopePoint(env, t1, lvl, 0, 0, false, true)
+  if not open_after then reaper.InsertEnvelopePoint(env, b, z, 0, 0, false, true) end
+  reaper.Envelope_SortPoints(env)
+end
+
+-- Close the send between t0 and t1 (removes pulses there; a pulse that crosses the edge is cut cleanly).
+function M.remove_range(env, t0, t1, ramp)
+  local mode = reaper.GetEnvelopeScalingMode(env)
+  local z = reaper.ScaleToEnvelopeMode(mode, 0)
+  local before = value_at(env, t0 - ramp - EPS)
+  local after = value_at(env, t1 + ramp + EPS)
+  reaper.DeleteEnvelopePointRange(env, t0 - ramp - EPS, t1 + ramp + EPS)
+  if before > z + 1e-9 then
+    reaper.InsertEnvelopePoint(env, t0 - ramp, before, 0, 0, false, true)
+    reaper.InsertEnvelopePoint(env, t0, z, 0, 0, false, true)
+  end
+  if after > z + 1e-9 then
+    reaper.InsertEnvelopePoint(env, t1, z, 0, 0, false, true)
+    reaper.InsertEnvelopePoint(env, t1 + ramp, after, 0, 0, false, true)
+  end
+  reaper.Envelope_SortPoints(env)
+end
+
+-- Is the send open anywhere in [t0, t1]? (Used to highlight words that already have a pulse.)
+function M.is_open(env, t0, t1)
+  local mode = reaper.GetEnvelopeScalingMode(env)
+  local z = reaper.ScaleToEnvelopeMode(mode, 0)
+  local n = 4
+  for k = 0, n do
+    if value_at(env, t0 + (t1 - t0) * k / n) > z + 1e-9 then return true end
+  end
+  return false
+end
+
+-- Existing envelope for highlighting only (never activates anything).
+function M.peek_env(src, send_idx)
+  local env = reaper.GetTrackSendInfo_Value(src, 0, send_idx, "P_ENV:<VOLENV")
+  if not env or not reaper.ValidatePtr2(0, env, "TrackEnvelope*") then return nil end
+  if not env_is_active(env) then return nil end
+  return env
+end
+
+--[[ Apply an operation to one send for a list of spans, as ONE undo step.
+  op = "pulse" (spans get pulses) or "remove". spans: { {t0=, t1=} } in project time. ]]
+function M.apply(src, send_idx, dest_label, spans, op, gain, ramp, desc)
+  reaper.Undo_BeginBlock()
+  reaper.PreventUIRefresh(1)
+  local env = M.get_env(src, send_idx)
+  if env then
+    for _, s in ipairs(spans) do
+      if op == "remove" then M.remove_range(env, s.t0, s.t1, ramp)
+      else M.write_pulse(env, s.t0, s.t1, gain, ramp) end
+    end
+  end
+  reaper.PreventUIRefresh(-1)
+  reaper.TrackList_AdjustWindows(false)
+  reaper.UpdateArrange()
+  reaper.Undo_EndBlock(desc or ("VocalFX: " .. op .. " on " .. dest_label), -1)
+  return env ~= nil
+end
+
+return M

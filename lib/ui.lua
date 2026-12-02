@@ -1,0 +1,483 @@
+-- VocalFX: the window. Left: words of the source track. Right: the track's FX returns with Whole / End / Remove.
+
+local C = require("config")
+local W = require("words")
+local S = require("sends")
+local T = require("transcribe")
+local P = require("platform")
+
+local M = {}
+
+local ImGui
+local ctx
+local st = {
+  src = nil,            -- source track
+  src_guid = nil,
+  follow = true,        -- follow REAPER's track selection
+  words = {},
+  meta = nil,
+  sel = {},             -- selected word indices -> true
+  anchor = nil,
+  job = nil,
+  msg = "",
+  sends = {},
+  wet = {},             -- dest track -> wet problems
+  pulsed = {},          -- word index -> list of return labels that are open during the word
+  state_count = -1,
+  last_refresh = 0,
+  show_settings = false,
+  edit = false,
+  cfg = {},
+}
+
+local COL_PULSED = 0xFFB040FF
+local COL_WARN = 0xFF6060FF
+local COL_DIM = 0x909090FF
+
+local function load_cfg()
+  for k in pairs(C.defaults) do st.cfg[k] = C.get(k) end
+end
+
+local function fmt_time(t) return reaper.format_timestr_pos(t, "", 0) end
+
+local function set_source(tr)
+  if tr == st.src then return end
+  st.src = tr
+  st.src_guid = tr and reaper.GetTrackGUID(tr) or nil
+  st.sel, st.anchor, st.pulsed = {}, nil, {}
+  st.words, st.meta = {}, nil
+  if tr then
+    local w, meta = W.load(tr)
+    st.words, st.meta = w or {}, meta
+  end
+  st.state_count = -1
+end
+
+-- Refresh sends, wet checks and pulse highlights when the project changes (incl. undo/redo).
+local function refresh(force)
+  if st.src and not reaper.ValidatePtr2(0, st.src, "MediaTrack*") then set_source(nil) end
+  local sc = reaper.GetProjectStateChangeCount(0)
+  local now = reaper.time_precise()
+  if not force and sc == st.state_count and now - st.last_refresh < 2 then return end
+  st.state_count, st.last_refresh = sc, now
+  st.sends, st.wet, st.pulsed = {}, {}, {}
+  if not st.src then return end
+  st.sends = S.list(st.src)
+  for _, s in ipairs(st.sends) do
+    st.wet[s.dest] = S.wet_problems(s.dest)
+    local env = S.peek_env(st.src, s.idx)
+    if env then
+      for i, w in ipairs(st.words) do
+        if S.is_open(env, w.t0, w.t1 + 0.001) then
+          st.pulsed[i] = st.pulsed[i] or {}
+          table.insert(st.pulsed[i], s.label)
+        end
+      end
+    end
+  end
+end
+
+local function save_words()
+  if st.src then W.save(st.src, st.words, st.meta) end
+  st.state_count = -1
+end
+
+local function sel_count()
+  local n = 0
+  for _ in pairs(st.sel) do n = n + 1 end
+  return n
+end
+
+local function sel_range()
+  local a, b
+  for i in pairs(st.sel) do
+    local w = st.words[i]
+    if w then
+      if not a or w.t0 < a then a = w.t0 end
+      if not b or w.t1 > b then b = w.t1 end
+    end
+  end
+  return a, b
+end
+
+local function sync_time_selection()
+  local a, b = sel_range()
+  if a then
+    reaper.GetSet_LoopTimeRange(true, false, a, b, false)
+    reaper.SetEditCurPos(a, false, false)
+  end
+end
+
+-- What the buttons act on: selected words (one span per run of neighbouring words), else REAPER's time selection.
+local function target_spans()
+  if sel_count() > 0 then return W.selected_spans(st.words, st.sel), "words" end
+  local a, b = reaper.GetSet_LoopTimeRange(false, false, 0, 0, false)
+  if b > a then return { { t0 = a, t1 = b } }, "time selection" end
+  return {}, nil
+end
+
+local function do_apply(s, mode)
+  local spans, kind = target_spans()
+  if #spans == 0 then st.msg = "Select words, or make a time selection in REAPER." return end
+  local hold = st.cfg.hold_ms / 1000
+  local ramp = st.cfg.ramp_ms / 1000
+  local endlen = st.cfg.end_ms / 1000
+  local out = {}
+  for _, sp in ipairs(spans) do
+    if mode == "whole" then
+      out[#out + 1] = { t0 = sp.t0, t1 = sp.t1 + hold }
+    elseif mode == "end" then
+      out[#out + 1] = { t0 = math.max(sp.t0, sp.t1 - endlen), t1 = sp.t1 + hold }
+    else -- remove
+      out[#out + 1] = { t0 = sp.t0, t1 = sp.t1 + math.max(hold, 0) }
+    end
+  end
+  local op = (mode == "remove") and "remove" or "pulse"
+  local what = (mode == "whole" and "Whole") or (mode == "end" and "End") or "Remove"
+  local desc = string.format("VocalFX: %s → %s (%d %s)", what, s.label, #out, #out == 1 and "span" or "spans")
+  if S.apply(st.src, s.idx, s.label, out, op, S.db_to_gain(st.cfg.level_db), ramp, desc) then
+    st.msg = desc:gsub("^VocalFX: ", "") .. " — on " .. kind
+  else
+    st.msg = "Could not get the send's volume envelope."
+  end
+  refresh(true)
+end
+
+---------------------------------------------------------------- top bar
+local function draw_top()
+  ImGui.AlignTextToFramePadding(ctx)
+  ImGui.Text(ctx, "Source:")
+  ImGui.SameLine(ctx)
+  ImGui.SetNextItemWidth(ctx, 260)
+  if ImGui.BeginCombo(ctx, "##src", st.src and S.track_label(st.src) or "(select a track)") then
+    for i = 0, reaper.CountTracks(0) - 1 do
+      local tr = reaper.GetTrack(0, i)
+      if ImGui.Selectable(ctx, S.track_label(tr) .. "##t" .. i, tr == st.src) then
+        st.follow = false
+        set_source(tr)
+      end
+    end
+    ImGui.EndCombo(ctx)
+  end
+  ImGui.SameLine(ctx)
+  local rv
+  rv, st.follow = ImGui.Checkbox(ctx, "Follow selected track", st.follow)
+  ImGui.SameLine(ctx)
+  ImGui.BeginDisabled(ctx, st.src == nil or (st.job ~= nil and not st.job.done))
+  if ImGui.Button(ctx, (#st.words > 0) and "Re-transcribe" or "Transcribe") then
+    if #st.words == 0 or reaper.ShowMessageBox("Replace the current word list (including your edits)?", "VocalFX", 4) == 6 then
+      st.job = T.start(st.src)
+      st.msg = st.job.status
+    end
+  end
+  ImGui.EndDisabled(ctx)
+  if st.job and not st.job.done then
+    ImGui.SameLine(ctx)
+    if ImGui.SmallButton(ctx, "Cancel") then st.job:cancel() end
+  end
+  ImGui.SameLine(ctx)
+  rv, st.edit = ImGui.Checkbox(ctx, "Edit words", st.edit)
+  ImGui.SameLine(ctx)
+  rv, st.show_settings = ImGui.Checkbox(ctx, "Settings", st.show_settings)
+  if st.msg ~= "" then ImGui.TextColored(ctx, COL_DIM, st.msg) else ImGui.TextDisabled(ctx, " ") end
+end
+
+---------------------------------------------------------------- settings
+local function path_row(label, key, title, ext)
+  ImGui.Text(ctx, label)
+  ImGui.SameLine(ctx, 110)
+  local ok = P.file_exists(st.cfg[key])
+  ImGui.TextColored(ctx, ok and COL_DIM or COL_WARN, st.cfg[key] .. (ok and "" or "  (not found)"))
+  ImGui.SameLine(ctx)
+  if ImGui.SmallButton(ctx, "Locate…##" .. key) then
+    local rv, fn = reaper.GetUserFileNameForRead(st.cfg[key], title, ext)
+    if rv then st.cfg[key] = fn C.set(key, fn) end
+  end
+  ImGui.SameLine(ctx)
+  if ImGui.SmallButton(ctx, "Default##" .. key) then C.reset(key) st.cfg[key] = C.get(key) end
+end
+
+local function draw_settings()
+  if not st.show_settings then return end
+  if ImGui.BeginChild(ctx, "settings", 0, 0, ImGui.ChildFlags_Borders | ImGui.ChildFlags_AutoResizeY) then
+    path_row("whisper-cli", "whisper_path", "Locate whisper-cli", "")
+    path_row("Model", "model_path", "Locate whisper model (ggml-*.bin)", "bin")
+    ImGui.SetNextItemWidth(ctx, 80)
+    local rv, v = ImGui.InputText(ctx, "Language (en, de, … or auto)", st.cfg.language)
+    if rv then st.cfg.language = v C.set("language", v) end
+    ImGui.SetNextItemWidth(ctx, 120)
+    rv, v = ImGui.SliderDouble(ctx, "Threads", st.cfg.threads, 1, 16, "%.0f")
+    if rv then st.cfg.threads = math.floor(v + 0.5) C.set("threads", st.cfg.threads) end
+    rv, v = ImGui.Checkbox(ctx, "Refine word timing from the audio after transcribing", st.cfg.refine)
+    if rv then st.cfg.refine = v C.set("refine", v) end
+    ImGui.TextDisabled(ctx, string.format("REAPER %s · %s · ReaImGui %s", reaper.GetAppVersion(), P.os_name, select(3, ImGui.GetVersion())))
+    ImGui.EndChild(ctx)
+  end
+end
+
+---------------------------------------------------------------- words (left)
+local function click_word(i)
+  local mods = ImGui.GetKeyMods(ctx)
+  if (mods & ImGui.Mod_Shift) ~= 0 and st.anchor then
+    st.sel = {}
+    local a, b = math.min(st.anchor, i), math.max(st.anchor, i)
+    for k = a, b do st.sel[k] = true end
+  elseif (mods & ImGui.Mod_Ctrl) ~= 0 then
+    st.sel[i] = (not st.sel[i]) or nil
+    st.anchor = i
+  else
+    if st.sel[i] and sel_count() == 1 then st.sel = {} else st.sel = { [i] = true } end
+    st.anchor = i
+  end
+  sync_time_selection()
+end
+
+local function draw_words()
+  if not st.src then ImGui.TextWrapped(ctx, "Select a track in REAPER (or choose one above).") return end
+  if #st.words == 0 then
+    ImGui.TextWrapped(ctx, "No words yet for this track. Click “Transcribe” (audio) or it will list MIDI notes for MIDI tracks.")
+    ImGui.Spacing(ctx)
+    ImGui.TextWrapped(ctx, "You can also make a time selection in REAPER and use the buttons on the right.")
+    return
+  end
+  local avail_w = ImGui.GetContentRegionAvail(ctx)
+  local sp_x = ImGui.GetStyleVar(ctx, ImGui.StyleVar_ItemSpacing)
+  local x = 0
+  for i, w in ipairs(st.words) do
+    local tw = ImGui.CalcTextSize(ctx, w.text)
+    local width = tw + 6
+    local prev = st.words[i - 1]
+    local newline = prev and (w.t0 - prev.t1 > 1.0) -- a pause of more than 1 s starts a new line
+    if i > 1 and not newline and x + sp_x + width <= avail_w then
+      ImGui.SameLine(ctx)
+      x = x + sp_x + width
+    else
+      if newline then ImGui.Dummy(ctx, 1, 2) end
+      x = width
+    end
+    local pulsed = st.pulsed[i]
+    if pulsed then ImGui.PushStyleColor(ctx, ImGui.Col_Text, COL_PULSED) end
+    if ImGui.Selectable(ctx, w.text .. "##w" .. i, st.sel[i] == true, ImGui.SelectableFlags_None, width, 0) then
+      click_word(i)
+    end
+    if pulsed then ImGui.PopStyleColor(ctx) end
+    if ImGui.IsItemHovered(ctx) then
+      local tip = string.format("%s – %s", fmt_time(w.t0), fmt_time(w.t1))
+      if pulsed then tip = tip .. "\nSend open on: " .. table.concat(pulsed, ", ") end
+      ImGui.SetTooltip(ctx, tip)
+    end
+  end
+end
+
+---------------------------------------------------------------- word editor
+local function draw_editor()
+  if not st.edit or #st.words == 0 then return end
+  ImGui.Separator(ctx)
+  local idxs = {}
+  for i in pairs(st.sel) do idxs[#idxs + 1] = i end
+  table.sort(idxs)
+  if #idxs ~= 1 then
+    ImGui.TextDisabled(ctx, "Edit: select one word to change its text or timing.")
+  else
+    local i = idxs[1]
+    local w = st.words[i]
+    ImGui.SetNextItemWidth(ctx, 200)
+    local rv, v = ImGui.InputText(ctx, "Text##edit", w.text)
+    if rv and v ~= "" then w.text = v save_words() end
+    local function nudge(label, field, delta)
+      ImGui.SameLine(ctx)
+      if ImGui.SmallButton(ctx, label .. "##" .. field) then
+        w[field] = w[field] + delta
+        W.sanitize(st.words)
+        save_words()
+        sync_time_selection()
+      end
+    end
+    ImGui.AlignTextToFramePadding(ctx)
+    ImGui.Text(ctx, "Start " .. fmt_time(w.t0))
+    nudge("-10ms", "t0", -0.010) nudge("+10ms", "t0", 0.010)
+    ImGui.SameLine(ctx, 0, 20)
+    ImGui.Text(ctx, "End " .. fmt_time(w.t1))
+    nudge("-10ms", "t1", -0.010) nudge("+10ms", "t1", 0.010)
+    if ImGui.SmallButton(ctx, "Set from time selection") then
+      local a, b = reaper.GetSet_LoopTimeRange(false, false, 0, 0, false)
+      if b > a then w.t0, w.t1 = a, b W.sanitize(st.words) save_words() end
+    end
+    ImGui.SameLine(ctx)
+    if ImGui.SmallButton(ctx, "Reset to whisper timing") and w.r0 then
+      w.t0, w.t1 = w.r0, w.r1
+      W.sanitize(st.words) save_words() sync_time_selection()
+    end
+    ImGui.SameLine(ctx)
+    if ImGui.SmallButton(ctx, "Split") then
+      local mid = (w.t0 + w.t1) / 2
+      local a, b = w.text:match("^(%S+)%s+(.+)$")
+      local nw = { text = b or (w.text .. "²"), t0 = mid, t1 = w.t1, r0 = mid, r1 = w.r1 }
+      w.text, w.t1 = a or w.text, mid
+      table.insert(st.words, i + 1, nw)
+      save_words()
+    end
+    ImGui.SameLine(ctx)
+    if i < #st.words and ImGui.SmallButton(ctx, "Merge with next") then
+      local n = st.words[i + 1]
+      w.text, w.t1, w.r1 = w.text .. " " .. n.text, n.t1, n.r1
+      table.remove(st.words, i + 1)
+      save_words()
+    end
+    ImGui.SameLine(ctx)
+    if ImGui.SmallButton(ctx, "Delete") then
+      table.remove(st.words, i)
+      st.sel, st.anchor = {}, nil
+      save_words()
+    end
+  end
+  if ImGui.SmallButton(ctx, "Add word at time selection") then
+    local a, b = reaper.GetSet_LoopTimeRange(false, false, 0, 0, false)
+    if b > a then
+      table.insert(st.words, { text = "new", t0 = a, t1 = b, r0 = a, r1 = b })
+      W.sanitize(st.words)
+      st.sel = {}
+      save_words()
+    else
+      st.msg = "Make a time selection in REAPER first."
+    end
+  end
+end
+
+---------------------------------------------------------------- returns (right)
+local function draw_returns()
+  local spans, kind = target_spans()
+  if kind == "words" then
+    local a, b = sel_range()
+    ImGui.Text(ctx, string.format("Target: %d word(s), %s – %s", sel_count(), fmt_time(a), fmt_time(b)))
+  elseif kind then
+    ImGui.Text(ctx, string.format("Target: time selection %s – %s", fmt_time(spans[1].t0), fmt_time(spans[1].t1)))
+  else
+    ImGui.TextDisabled(ctx, "Target: nothing selected")
+  end
+  ImGui.Separator(ctx)
+
+  local rv, v
+  ImGui.SetNextItemWidth(ctx, 140)
+  rv, v = ImGui.SliderDouble(ctx, "Send level (dB)", st.cfg.level_db, -30, 6, "%.1f")
+  if rv then st.cfg.level_db = v C.set("level_db", v) end
+  ImGui.SetNextItemWidth(ctx, 140)
+  rv, v = ImGui.SliderDouble(ctx, "End length (ms)", st.cfg.end_ms, 20, 1000, "%.0f")
+  if rv then st.cfg.end_ms = v C.set("end_ms", v) end
+  ImGui.SetNextItemWidth(ctx, 140)
+  rv, v = ImGui.SliderDouble(ctx, "Hold after word (ms)", st.cfg.hold_ms, 0, 2000, "%.0f")
+  if rv then st.cfg.hold_ms = v C.set("hold_ms", v) end
+  ImGui.SetNextItemWidth(ctx, 140)
+  rv, v = ImGui.SliderDouble(ctx, "Edge ramp (ms)", st.cfg.ramp_ms, 0, 20, "%.1f")
+  if rv then st.cfg.ramp_ms = v C.set("ramp_ms", v) end
+  ImGui.Separator(ctx)
+
+  if not st.src then return end
+  if #st.sends == 0 then
+    ImGui.TextWrapped(ctx, "This track has no sends yet. Add one to an FX-return track below.")
+  end
+  local flags = ImGui.TableFlags_RowBg | ImGui.TableFlags_BordersInnerH
+  if #st.sends > 0 and ImGui.BeginTable(ctx, "returns", 2, flags) then
+    ImGui.TableSetupColumn(ctx, "Return", ImGui.TableColumnFlags_WidthStretch)
+    ImGui.TableSetupColumn(ctx, "Apply", ImGui.TableColumnFlags_WidthFixed)
+    for _, s in ipairs(st.sends) do
+      ImGui.TableNextRow(ctx)
+      ImGui.TableNextColumn(ctx)
+      ImGui.PushID(ctx, tostring(s.idx))
+      ImGui.AlignTextToFramePadding(ctx)
+      ImGui.Text(ctx, s.label)
+      if ImGui.IsItemHovered(ctx) then
+        ImGui.SetTooltip(ctx, #s.fx > 0 and ("FX: " .. table.concat(s.fx, ", ")) or "No FX on this track")
+      end
+      local probs = st.wet[s.dest] or {}
+      if #probs > 0 then
+        ImGui.SameLine(ctx)
+        ImGui.TextColored(ctx, COL_WARN, "not 100% wet")
+        if ImGui.IsItemHovered(ctx) then
+          local t = {}
+          for _, pr in ipairs(probs) do t[#t + 1] = pr.text end
+          ImGui.SetTooltip(ctx, "Dry signal passes through this return:\n" .. table.concat(t, "\n"))
+        end
+        local fixable = false
+        for _, pr in ipairs(probs) do if pr.fixable then fixable = true end end
+        if fixable then
+          ImGui.SameLine(ctx)
+          if ImGui.SmallButton(ctx, "Make 100% wet") then S.make_wet(s.dest) refresh(true) end
+        end
+      end
+      ImGui.TableNextColumn(ctx)
+      ImGui.BeginDisabled(ctx, #spans == 0)
+      if ImGui.Button(ctx, "Whole") then do_apply(s, "whole") end
+      ImGui.SameLine(ctx)
+      if ImGui.Button(ctx, "End") then do_apply(s, "end") end
+      ImGui.SameLine(ctx)
+      if ImGui.Button(ctx, "Remove") then do_apply(s, "remove") end
+      ImGui.EndDisabled(ctx)
+      ImGui.PopID(ctx)
+    end
+    ImGui.EndTable(ctx)
+  end
+  ImGui.Spacing(ctx)
+  ImGui.SetNextItemWidth(ctx, -1)
+  if ImGui.BeginCombo(ctx, "##add", "Add send to a return track…") then
+    for _, tr in ipairs(S.candidates(st.src)) do
+      if ImGui.Selectable(ctx, S.track_label(tr) .. "##add" .. tostring(tr)) then
+        S.add_send(st.src, tr)
+        refresh(true)
+      end
+    end
+    ImGui.EndCombo(ctx)
+  end
+end
+
+---------------------------------------------------------------- main
+function M.init(imgui)
+  ImGui = imgui
+  ctx = ImGui.CreateContext("VocalFX")
+  load_cfg()
+  if reaper.CountSelectedTracks(0) > 0 then set_source(reaper.GetSelectedTrack(0, 0)) end
+end
+
+-- One frame. Returns false when the window was closed.
+function M.frame()
+  -- follow REAPER's track selection
+  if st.follow and reaper.CountSelectedTracks(0) > 0 then
+    local tr = reaper.GetSelectedTrack(0, 0)
+    if tr ~= st.src then set_source(tr) end
+  end
+  -- background transcription
+  if st.job and not st.job.done then
+    st.job:tick()
+    st.msg = st.job.status
+    if st.job.done and st.job.ok and st.job.track == st.src then
+      st.words, st.meta = W.load(st.src)
+      st.words = st.words or {}
+      st.sel, st.anchor = {}, nil
+      st.state_count = -1
+    end
+  end
+  refresh(false)
+
+  ImGui.SetNextWindowSize(ctx, 900, 520, ImGui.Cond_FirstUseEver)
+  local visible, open = ImGui.Begin(ctx, "VocalFX Throws", true)
+  if visible then
+    draw_top()
+    draw_settings()
+    local avail_w = ImGui.GetContentRegionAvail(ctx)
+    local right_w = math.max(330, avail_w * 0.42)
+    if ImGui.BeginChild(ctx, "words", avail_w - right_w - 8, 0, ImGui.ChildFlags_Borders) then
+      draw_words()
+      draw_editor()
+      ImGui.EndChild(ctx)
+    end
+    ImGui.SameLine(ctx)
+    if ImGui.BeginChild(ctx, "returns", 0, 0, ImGui.ChildFlags_Borders) then
+      draw_returns()
+      ImGui.EndChild(ctx)
+    end
+    ImGui.End(ctx)
+  end
+  return open
+end
+
+return M

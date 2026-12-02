@@ -1,0 +1,59 @@
+-- VocalFX: per-machine settings (stored with SetExtState, so each computer keeps its own paths).
+
+local P = require("platform")
+
+local M = {}
+local SECTION = "VocalFX"
+
+-- Default values. Times are in milliseconds, level in dB.
+M.defaults = {
+  whisper_path = P.join(reaper.GetResourcePath(), "Data", "VocalFX", "whisper-cli" .. P.exe_suffix),
+  model_path = P.join(reaper.GetResourcePath(), "Data", "VocalFX", "ggml-large-v3-turbo.bin"),
+  language = "en",     -- whisper -l value; "auto" lets whisper detect it
+  threads = P.default_threads(),
+  end_ms = 150,        -- "End" = the last N ms of a word
+  hold_ms = 0,         -- keep the send open this long after the word ends
+  level_db = -3.4,     -- send-envelope level inside a pulse (hand-drawn reference pulse: gain 0.676 = -3.4 dB)
+  ramp_ms = 0.5,       -- ramp length at both edges of a pulse (hand-drawn reference pulse: 0.5 ms)
+  refine = true,       -- snap word starts/ends to the audio after transcription
+  refine_db = 24,      -- a word ends where the level falls this many dB below the word's peak
+}
+
+local NUMERIC = { threads = true, end_ms = true, hold_ms = true, level_db = true, ramp_ms = true, refine_db = true }
+local BOOLEAN = { refine = true }
+
+function M.get(key)
+  local v = reaper.GetExtState(SECTION, key)
+  if v == nil or v == "" then return M.defaults[key] end
+  if NUMERIC[key] then return tonumber(v) or M.defaults[key] end
+  if BOOLEAN[key] then return v == "1" end
+  return v
+end
+
+function M.set(key, value)
+  if BOOLEAN[key] then value = value and "1" or "0" end
+  -- persist=true: written to reaper-extstate.ini; values never contain newlines.
+  reaper.SetExtState(SECTION, key, tostring(value), true)
+end
+
+function M.reset(key)
+  reaper.DeleteExtState(SECTION, key, true)
+end
+
+-- whisper.cpp's -dtw preset name for a model file, or nil if unknown (then DTW word timing is not used).
+-- Preset names from `whisper-cli --help` / whisper.cpp source (v1.9.6).
+local DTW = {
+  ["tiny"] = "tiny", ["tiny.en"] = "tiny.en", ["base"] = "base", ["base.en"] = "base.en",
+  ["small"] = "small", ["small.en"] = "small.en", ["medium"] = "medium", ["medium.en"] = "medium.en",
+  ["large-v1"] = "large.v1", ["large-v2"] = "large.v2", ["large-v3"] = "large.v3",
+  ["large-v3-turbo"] = "large.v3.turbo",
+}
+
+function M.dtw_preset(model_path)
+  local name = P.basename(model_path or ""):match("^ggml%-(.-)%.bin$")
+  if not name then return nil end
+  name = name:gsub("%-q%d.*$", "") -- quantized models (e.g. -q5_0) keep the same alignment heads
+  return DTW[name]
+end
+
+return M
