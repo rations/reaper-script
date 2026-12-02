@@ -9,6 +9,7 @@ local Tm = require("timing")
 local Wv = require("wave")
 local Fd = require("fades")
 local Th = require("throws")
+local Pv = require("preview")
 
 local M = {}
 
@@ -156,6 +157,7 @@ local function throw_for(sp, mode)
 end
 
 local function do_apply(s, mode)
+  Pv.stop() -- a live preview is taken away before writing for real
   local spans, kind = target_spans()
   if #spans == 0 then st.msg = "Select words, or make a time selection in REAPER." return end
   local ramp = st.cfg.ramp_ms / 1000
@@ -518,7 +520,11 @@ end
 local function unsolo()
   if st.solo then S.unsolo(st.solo.src, st.solo.saved) st.solo = nil end
 end
-M.unsolo = unsolo
+-- When the script ends: take away a live preview and undo a return Solo.
+function M.shutdown()
+  Pv.stop()
+  unsolo()
+end
 
 local function toggle_solo(s)
   local again = st.solo and st.solo.src == st.src and st.solo.dest == s.dest
@@ -654,6 +660,7 @@ end
 -- If the target already has a throw on the editor's return (applied earlier, still unchanged), that throw is
 -- loaded as it was applied (handles, level, shapes, points) so it can be edited again; `new` = ignore it.
 local function reset_draft(new)
+  Pv.stop() -- the old draft's preview goes; the stored throws are checked against the real envelope
   local spans = target_spans()
   if #spans ~= 1 then st.draft = nil return end
   local s = find_send(st.wave_send)
@@ -685,7 +692,7 @@ local function draft_signature()
 end
 
 local function draw_wave_panel()
-  if not st.src then return end
+  if not st.src then Pv.stop() return end
   local sig = draft_signature()
   if sig ~= st.draft_sig and not Wv.dragging then st.draft_sig = sig reset_draft() end
 
@@ -708,6 +715,7 @@ local function draw_wave_panel()
   ImGui.BeginDisabled(ctx, st.draft == nil or s == nil)
   if ImGui.Button(ctx, "Apply") then
     local d = st.draft
+    Pv.stop()
     local desc = string.format("VocalFX: throw → %s%s", s.label, d.applied and " (edited)" or "")
     local ok = S.apply(st.src, s.idx, s.label, { { t0 = d.a, t1 = d.c, fade_in = d.b - d.a, fade_out = d.d - d.c,
       in_shape = d.in_shape, out_shape = d.out_shape, pts = d.pts,
@@ -744,8 +752,17 @@ local function draw_wave_panel()
   local rv, v = ImGui.Checkbox(ctx, "Snap to grid", st.cfg.snap)
   if rv then st.cfg.snap = v C.set("snap", v) end
   if ImGui.IsItemHovered(ctx) then ImGui.SetTooltip(ctx, "Handles snap to REAPER's grid (follows the project tempo).") end
+  ImGui.SameLine(ctx)
+  rv, v = ImGui.Checkbox(ctx, "Live", st.cfg.live_preview)
+  if rv then st.cfg.live_preview = v C.set("live_preview", v) if not v then Pv.stop() end end
+  if ImGui.IsItemHovered(ctx) then
+    ImGui.SetTooltip(ctx, "Hear the throw while you shape it, before Apply.\n" ..
+      "It is written into the send envelope as a preview: Apply keeps it;\n" ..
+      "selecting something else, unticking Live or closing VocalFX takes it away.")
+  end
 
   local d = st.draft
+  if not d or not s then Pv.stop() end
   if not d then
     ImGui.TextDisabled(ctx, "Select one word, a run of neighbouring words, or a time selection to shape a throw here.")
     return
@@ -782,6 +799,11 @@ local function draw_wave_panel()
   d.mode = (senv and reaper.ValidatePtr2(0, senv, "TrackEnvelope*")) and reaper.GetEnvelopeScalingMode(senv) or 1
   Wv.draw({ ImGui = ImGui, ctx = ctx, track = st.src, words = st.words, view0 = st.view0, view1 = st.view1,
     draft = d, env = env, snap = st.cfg.snap, height = math.max(80, select(2, ImGui.GetContentRegionAvail(ctx)) - 4) })
+  -- live preview: rewrite the envelope when the draft changes (at most every 40 ms while dragging)
+  if st.cfg.live_preview and s then
+    local ramp = st.cfg.ramp_ms / 1000
+    Pv.update(st.src, s.idx, s.dest, d, ramp, Pv.key(d, ramp, s.idx), Wv.dragging and 0.04 or 0)
+  end
 end
 
 ---------------------------------------------------------------- main
