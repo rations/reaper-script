@@ -260,6 +260,31 @@ local function click_word(i)
   sync_time_selection()
 end
 
+-- Right-click menu on a word: Whole / End / Remove for each return (acts on all selected words, like the buttons).
+local function draw_word_menu()
+  if not ImGui.BeginPopup(ctx, "wordmenu") then return end
+  local idxs = {}
+  for i in pairs(st.sel) do idxs[#idxs + 1] = i end
+  table.sort(idxs)
+  if #idxs == 1 then
+    ImGui.TextDisabled(ctx, string.format("“%s”", st.words[idxs[1]] and st.words[idxs[1]].text or "?"))
+  elseif #idxs > 1 then
+    ImGui.TextDisabled(ctx, string.format("%d words: “%s” … “%s”", #idxs, st.words[idxs[1]].text, st.words[idxs[#idxs]].text))
+  end
+  if #st.sends == 0 then
+    ImGui.TextDisabled(ctx, "No returns yet: add a send on the right.")
+  end
+  for _, s in ipairs(st.sends) do
+    ImGui.PushID(ctx, "wm" .. s.idx)
+    ImGui.SeparatorText(ctx, s.label)
+    if ImGui.MenuItem(ctx, "Whole") then do_apply(s, "whole") end
+    if ImGui.MenuItem(ctx, "End") then do_apply(s, "end") end
+    if ImGui.MenuItem(ctx, "Remove") then do_apply(s, "remove") end
+    ImGui.PopID(ctx)
+  end
+  ImGui.EndPopup(ctx)
+end
+
 local function draw_words()
   if not st.src then ImGui.TextWrapped(ctx, "Select a track in REAPER (or choose one above).") return end
   if #st.words == 0 then
@@ -289,12 +314,22 @@ local function draw_words()
       click_word(i)
     end
     if pulsed then ImGui.PopStyleColor(ctx) end
-    if ImGui.IsItemHovered(ctx) then
+    -- right-click: select the word (unless it is already part of the selection) and open the throw menu
+    if ImGui.IsItemClicked(ctx, ImGui.MouseButton_Right) then
+      if not st.sel[i] then
+        st.sel = { [i] = true }
+        st.anchor = i
+        sync_time_selection()
+      end
+      ImGui.OpenPopup(ctx, "wordmenu")
+    end
+    if ImGui.IsItemHovered(ctx) and not ImGui.IsPopupOpen(ctx, "wordmenu") then
       local tip = string.format("%s – %s", fmt_time(w.t0), fmt_time(w.t1))
       if pulsed then tip = tip .. "\nSend open on: " .. table.concat(pulsed, ", ") end
-      ImGui.SetTooltip(ctx, tip)
+      ImGui.SetTooltip(ctx, tip .. "\nRight-click: Whole / End / Remove")
     end
   end
+  draw_word_menu()
 end
 
 ---------------------------------------------------------------- word editor
