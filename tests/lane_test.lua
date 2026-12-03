@@ -208,10 +208,52 @@ local P2 = Th.find(src, d1, env(), W1[1], W1[2], ramp)
 check(#Th.made(src, d1, env(), ramp) == before_pv and P2 and math.abs(P2.level_db - p_level) < 0.01,
   "preview stopped: A as it was, every throw still found")
 
+-- 6c. a throw's top, then the baseline after it, dragged in REAPER's lane (REAPER moves the segment's two points by
+-- the same amount in the lane): read with its shapes between the new levels and no points, marked `moved`; drawn
+-- again (as ui.follow_lane_edits does) it is smooth, and nothing outside it changes
+local W5 = { T0 + 40, T0 + 40.3 }
+local G = { a = T0 + 40, b = T0 + 40.05, c = T0 + 40.3, d = T0 + 40.8, level_db = -12, in_shape = 4, out_shape = 3, pts = {}, sel = W5 }
+commit(G)
+local function move_raw(t0, t1, dr) -- in the lane's own units, as REAPER drags a segment
+  local e = env()
+  for k = 0, reaper.CountEnvelopePoints(e) - 1 do
+    local _, t, v = reaper.GetEnvelopePoint(e, k)
+    if t >= t0 - 1e-9 and t <= t1 + 1e-9 then reaper.SetEnvelopePoint(e, k, t, v + dr, nil, nil, nil, true) end
+  end
+  reaper.Envelope_SortPoints(e)
+end
+local function follow(t) -- as ui.follow_lane_edits
+  S.redraw_many(src, { { idx = i1, throws = { t } } }, ramp, "test follow")
+end
+local function lowest_between(t0, t1)
+  local lo = math.huge
+  for t = t0, t1, 0.001 do lo = math.min(lo, db(val(t))) end
+  return lo
+end
+local top_r = reaper.ScaleToEnvelopeMode(mode(), 10 ^ (-12 / 20))
+move_raw(G.b, G.c, 0.08 * top_r) -- the top dragged up
+local g1 = Th.find(src, d1, env(), W5[1], W5[2], ramp)
+check(g1 and g1.moved and #g1.pts == 0 and g1.in_shape == 4 and g1.out_shape == 3 and g1.level_db > -12,
+  string.format("top dragged up: read smooth with its shapes (%s/%s), %d points, moved=%s, level %.2f dB",
+    tostring(g1 and g1.in_shape), tostring(g1 and g1.out_shape), g1 and #g1.pts or -1, tostring(g1 and g1.moved), g1 and g1.level_db or 0))
+local outside_g = points_outside(g1.span[1] - 1e-6, g1.span[2] + 1e-6)
+follow(g1)
+local g2 = Th.find(src, d1, env(), W5[1], W5[2], ramp)
+check(g2 and not g2.moved and #g2.pts == 0 and Th.same(g2, g1), "followed: the lane has the smooth throw (read back the same, nothing moved)")
+check(points_outside(g2.span[1] - 1e-6, g2.span[2] + 1e-6) == outside_g, "followed: nothing outside the throw changed")
+move_raw(g2.d, math.huge, -0.05 * top_r) -- the baseline after it dragged down (its last point with it)
+local g3 = Th.find(src, d1, env(), W5[1], W5[2], ramp)
+check(g3 and g3.moved and #g3.pts == 0 and g3.out_shape == 3, string.format("baseline after it dragged down: read smooth, moved=%s, %d points",
+  tostring(g3 and g3.moved), g3 and #g3.pts or -1))
+follow(g3)
+local g4 = Th.find(src, d1, env(), W5[1], W5[2], ramp)
+check(g4 and not g4.moved and #g4.pts == 0 and lowest_between(g4.c, g4.d) >= db(g4.lo_out) - 0.01,
+  "followed: the tail runs smoothly down to the new baseline")
+
 -- 7. Undo all: Throw Editor's throws (A, B, F) cleared, what was drawn in REAPER stays
 local spans = {}
 for _, t in ipairs(Th.made(src, d1, env(), ramp)) do spans[#spans + 1] = t.span end
-check(#spans == 3, string.format("Undo all finds Throw Editor's throws (%d)", #spans))
+check(#spans == 4, string.format("Undo all finds Throw Editor's throws (%d)", #spans))
 S.clear_many(src, { { idx = i1, spans = spans } }, ramp, "test Undo all")
 check(#Th.made(src, d1, env(), ramp) == 0 and near_db(val(T0 + 0.3), BASE_DB + 4) and near_db(val(T0 + 30.2), BASE_DB + 4),
   "Undo all: the throws gone, baseline there")
@@ -221,7 +263,7 @@ for _, t in ipairs(Th.list(src, d1, env(), -math.huge, math.huge, ramp)) do
 end
 check(near_db(val(T0 + 12), -8) and near_db(val(T0 + 20.3), -4), "Undo all: the ride and the drawn bump untouched")
 reaper.Undo_DoUndo2(0)
-check(#Th.made(src, d1, env(), ramp) == 3, "Cmd+Z: they are back")
+check(#Th.made(src, d1, env(), ramp) == 4, "Cmd+Z: they are back")
 
 reaper.Undo_BeginBlock()
 reaper.DeleteTrack(d1) reaper.DeleteTrack(src)

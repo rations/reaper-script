@@ -359,6 +359,26 @@ function M.delete(src, send_idx, old, left, right, ramp, desc)
   end)
 end
 
+-- Write throws again as they are read from the lane (drafts with span), as ONE undo step: used when the ends of a
+-- throw's fades were moved in REAPER (readback `moved`), so the fades take their shape between the new levels.
+-- jobs = { {idx = send index, throws = { t, ... }}, ... }. Returns the number of throws written.
+function M.redraw_many(src, jobs, ramp, desc)
+  local n = 0
+  undo_block(desc, function()
+    for _, j in ipairs(jobs) do
+      local env = M.peek_env(src, j.idx)
+      if env then
+        for _, t in ipairs(j.throws) do
+          M.replace(env, { t.span[1], t.span[2] }, M.from_draft(t), ramp)
+          n = n + 1
+        end
+      end
+    end
+    return true
+  end)
+  return n
+end
+
 -- Delete several throws on several sends of src, as ONE undo step (used by "Undo all" and Remove).
 -- jobs = { {idx = send index, spans = { {A, D}, ... }}, ... }. Throws that touch (one starting in another's tail)
 -- are taken out together: the lane runs from the level before the first to the level after the last.

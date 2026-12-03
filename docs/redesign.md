@@ -47,6 +47,10 @@ removes the second copy altogether.
   throw gives a neighbour back the tail it cut, or lets the next one start from the baseline.
 - **Sync:** the window checks the lane's signature several times a second; when it changed (REAPER edit, Undo) the
   throw is read again and shown as the lane has it. The editor never writes unless something is changed in it.
+- **Moved in REAPER:** dragging a throw's top or the baseline next to it moves only that segment's two points;
+  a fade whose inner points still follow its shape is read as that shape between the new levels (no points), and
+  Throw Editor's throws are then redrawn smooth (one undo step), once REAPER has made the undo point for the drag.
+  Links keep the shapes a throw was made with, as a hint where several shapes fit.
 - **User points** sit between the section's baseline and the throw level (lane scale), so changing the level keeps
   them in place and never pushes them below the baseline.
 - No fingerprints, no stored shapes, no redrawing of other throws. Tests: `tests/lane_test.lua`.

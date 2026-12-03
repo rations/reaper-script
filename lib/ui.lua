@@ -1306,6 +1306,52 @@ local function draw_wave_panel()
   end
 end
 
+-- A throw's top (hold) or the baseline next to it dragged in REAPER's lane: REAPER moves just the two points of that
+-- segment, so the throw's fades keep their old points and get a kink. Throw Editor's throws whose fades are like
+-- that (readback `moved`) are drawn again with their shapes between the new levels, as one undo step ("throws
+-- follow"), so the lane stays smooth. Only once REAPER has finished the edit: an edit in REAPER ends with an undo
+-- point, which changes the project's state count (measured: envelope changes without an undo point, as during a
+-- drag, do not), so nothing is written while the mouse is still down. Not again for a lane state already followed
+-- once (Cmd+Z of the follow brings that state back and it stays).
+local function follow_lane_edits()
+  if not st.src or Wv.dragging or Wv.rdrag or st.panel_active or Pv.active() then return end
+  local now = reaper.time_precise()
+  if now - (st.lane_follow_t or 0) < 0.15 then return end
+  st.lane_follow_t = now
+  st.lane_follow = st.lane_follow or {}
+  st.lane_followed = st.lane_followed or {}
+  local count = reaper.GetProjectStateChangeCount(0)
+  local ramp = st.cfg.ramp_ms / 1000
+  for _, s in ipairs(st.sends or {}) do
+    local env = S.peek_env(st.src, s.idx)
+    if env then
+      local k = tostring(env)
+      local sig = Rb.signature(env)
+      local f = st.lane_follow[k]
+      if not f then
+        st.lane_follow[k] = { sig = sig, count = count }
+      elseif sig == f.sig then
+        f.count = count
+      elseif count ~= f.count then -- the lane changed and REAPER has made an undo point since: the edit is done
+        if not st.lane_followed[sig] then
+          local moved = {}
+          for _, t in ipairs(Th.list(st.src, s.dest, env, -math.huge, math.huge, ramp)) do
+            if t.moved and t.linked then moved[#moved + 1] = t end
+          end
+          if #moved > 0 then
+            st.lane_followed[sig] = true
+            S.redraw_many(st.src, { { idx = s.idx, throws = moved } }, ramp,
+              string.format("Throw Editor: %d %s follow the new level → %s", #moved, #moved == 1 and "throw" or "throws", s.label))
+            sig, count = Rb.signature(env), reaper.GetProjectStateChangeCount(0)
+            st.lane_followed[sig] = true
+          end
+        end
+        f.sig, f.count = sig, count
+      end
+    end
+  end
+end
+
 -- Cmd+Z / Cmd+Shift+Z (Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y on Windows and Linux) while this window has the keyboard:
 -- REAPER does not get keys typed into a ReaImGui window, so its Undo / Redo is called from here. Shortcut() only
 -- fires when this window is focused and no text field is being typed in (a text field keeps its own undo). Not in
@@ -1349,6 +1395,7 @@ function M.frame()
     end
   end
   refresh(false)
+  follow_lane_edits()
   -- Selected words stay selected when the time selection is changed in REAPER (e.g. over the whole song, to ride
   -- the send's baseline): only choices made in Throw Editor (the lyrics, the throw editor) change the target.
 

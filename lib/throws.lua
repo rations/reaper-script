@@ -3,9 +3,10 @@
 -- The lane is the only copy of a throw (readback.lua reads it every time the lane changes): its points can be moved
 -- in REAPER or in the throw editor, and the editor always shows what the lane has now. What the lane cannot hold is
 -- kept here, as "links" in the project (SetProjExtState), one JSON list per source track + return track (by GUID):
---   { {a=, c=, d=, sel={t0, t1}, notes={...}}, ... }   oldest first
+--   { {a=, c=, d=, sel={t0, t1}, notes={...}, in_shape=, out_shape=}, ... }   oldest first
 -- a..c = the throw's open part (fade-in + hold) when Throw Editor last wrote it, sel = the words / time selection it
--- was made for, notes = the note value chosen per length (see ui.lua). A bump in the lane takes the link whose open
+-- was made for, notes = the note value chosen per length (see ui.lua), in_shape / out_shape = the fade shapes it
+-- was made with (only a hint for reading the lane: several shapes can fit a few points; the lane decides). A bump in the lane takes the link whose open
 -- part overlaps its own the most (newest first), so a throw moved or reshaped in REAPER keeps its words.
 -- Links saved by earlier versions (records with more fields) are read the same way.
 --
@@ -59,7 +60,8 @@ local function copy(t)
   end
   return { a = t.a, b = t.b, c = t.c, d = t.d, level_db = t.level_db, in_shape = t.in_shape, out_shape = t.out_shape,
     pts = pts, sel = t.sel and { t.sel[1], t.sel[2] } or nil, notes = notes,
-    span = t.span and { t.span[1], t.span[2] } or nil, lo_in = t.lo_in, lo_out = t.lo_out, linked = t.linked }
+    span = t.span and { t.span[1], t.span[2] } or nil, lo_in = t.lo_in, lo_out = t.lo_out, linked = t.linked,
+    moved = t.moved }
 end
 M.copy = copy
 
@@ -97,16 +99,17 @@ local function all(src, dest, env, ramp)
   local used, sels = {}, {}
   local out = {}
   for _, b in ipairs(Rb.bumps(env)) do
-    local t = Rb.throw(env, b, ramp)
-    if t then
-      local best, best_ov
-      for i = #links, 1, -1 do
-        local l = links[i]
-        if not used[i] and not (type(l.sel) == "table" and sels[sel_key(l.sel)]) then
-          local ov = math.min(l.c, b.c) - math.max(l.a, b.a)
-          if ov > 0 and (not best_ov or ov > best_ov) then best, best_ov = i, ov end
-        end
+    local best, best_ov
+    for i = #links, 1, -1 do
+      local l = links[i]
+      if not used[i] and not (type(l.sel) == "table" and sels[sel_key(l.sel)]) then
+        local ov = math.min(l.c, b.c) - math.max(l.a, b.a)
+        if ov > 0 and (not best_ov or ov > best_ov) then best, best_ov = i, ov end
       end
+    end
+    local hint = best and { in_shape = tonumber(links[best].in_shape), out_shape = tonumber(links[best].out_shape) } or nil
+    local t = Rb.throw(env, b, ramp, hint)
+    if t then
       t = copy(t)
       if best then
         local l = links[best]
@@ -173,7 +176,8 @@ function M.link(src, dest, t, remove)
       notes = {}
       for k, v in pairs(t.notes) do notes[k] = v end
     end
-    out[#out + 1] = { a = t.a, c = t.c, d = t.d, sel = t.sel and { t.sel[1], t.sel[2] } or nil, notes = notes }
+    out[#out + 1] = { a = t.a, c = t.c, d = t.d, sel = t.sel and { t.sel[1], t.sel[2] } or nil, notes = notes,
+      in_shape = t.in_shape, out_shape = t.out_shape }
   end
   while #out > MAX do table.remove(out, 1) end
   save(src, dest, out)
