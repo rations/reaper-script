@@ -1,6 +1,6 @@
 -- "This throw" panel values change the loaded throw (draftvals.set), which is written like the throw editor's
--- commit(): the envelope has the new values, the edited throw is found again, Undo brings back the old one and the
--- defaults (ExtState) are untouched. Runs ONLY in a project whose file name contains "vocalfx test"; temporary
+-- commit(): the envelope has the new values, the edited throw is read from the lane again, Undo brings back the old
+-- one and the defaults (ExtState) are untouched. Runs ONLY in a project whose file name contains "vocalfx test"; temporary
 -- tracks, deleted afterwards. Output: Data/ThrowEditor/panel_sync_test.txt
 local dir = debug.getinfo(1, "S").source:match("^@?(.*[/\\])tests[/\\]") or ""
 package.path = dir .. "lib/?.lua;" .. package.path
@@ -29,13 +29,12 @@ local function val(t)
   local _, v = reaper.Envelope_Evaluate(e, t, 48000, 1)
   return reaper.ScaleFromEnvelopeMode(reaper.GetEnvelopeScalingMode(e), v)
 end
--- as ui.lua commit(): clear the version in the envelope, write the draft, remember it
+-- as ui.lua commit(): write the draft in place of the throw it was loaded from, link it to its words
 local function commit(d)
-  S.apply(src, i1, "d1", { { t0 = d.a, t1 = d.c, fade_in = d.b - d.a, fade_out = d.d - d.c, in_shape = d.in_shape,
-    out_shape = d.out_shape, pts = d.pts, clear = d.applied and { d.applied.a, d.applied.d } or nil } }, "pulse",
-    10 ^ (d.level_db / 20), ramp, "test commit")
-  Th.record(src, d1, env(), { d })
-  d.loaded, d.applied = true, { a = d.a, d = d.d }
+  S.edit(src, i1, d.applied and { d.applied.a, d.applied.d } or nil, S.from_draft(d), ramp, "test commit")
+  Th.link(src, d1, d)
+  local ea, eb = S.edges(d.a, d.c, ramp, d.b - d.a, d.d - d.c)
+  d.loaded, d.applied = true, { a = ea, d = eb }
 end
 
 local word = { T0, T0 + 0.6 }
@@ -45,11 +44,11 @@ commit(d0)
 
 -- note values: stored with the throw, and a 1/4 note is one beat at the tempo where it is (timing.lua)
 local Tm = require("timing")
-local fnd = Th.find(src, d1, env(), word[1], word[2])
+local fnd = Th.find(src, d1, env(), word[1], word[2], ramp)
 check(fnd ~= nil and fnd.notes == nil, "a throw without note choices loads without them")
 d0.notes = { tail_ms = "1/8", hold_ms = "ms" }
-Th.record(src, d1, env(), { d0 })
-fnd = Th.find(src, d1, env(), word[1], word[2])
+Th.link(src, d1, d0)
+fnd = Th.find(src, d1, env(), word[1], word[2], ramp)
 check(fnd ~= nil and fnd.notes and fnd.notes.tail_ms == "1/8" and fnd.notes.hold_ms == "ms",
   "note choices are stored with the throw and loaded again")
 local bpm = select(3, reaper.TimeMap_GetTimeSigAtTime(0, T0))
@@ -57,9 +56,9 @@ check(math.abs(Tm.length("1/4", 0, T0) - 60 / bpm) < 1e-6 and math.abs(Tm.length
   string.format("1/4 = one beat, 1/8 = half a beat at the local tempo (%.2f BPM)", bpm))
 
 -- load it as the throw editor does, then change it from the panel
-local d = Th.find(src, d1, env(), word[1], word[2])
+local d = Th.find(src, d1, env(), word[1], word[2], ramp)
 check(d ~= nil, "throw loaded for the word")
-d.loaded, d.applied = true, { a = d.a, d = d.d }
+d.loaded, d.applied = true, { a = d.span[1], d = d.span[2], lo_in = d.lo_in, lo_out = d.lo_out }
 Dv.set(d, "level_db", -12)
 Dv.set(d, "hold_ms", 300)   -- C = word end + 0.3
 Dv.set(d, "tail_ms", 500)   -- D = C + 0.5
@@ -74,13 +73,13 @@ do -- linear in the envelope lane (the shape picture): half way down = half the 
   check(math.abs(val(T0 + 0.9 + 0.25) - half) < 3e-3, "envelope: linear 500 ms tail (half way = half the lane height)")
 end
 check(val(T0 + 1.45) < 1e-6, "envelope: old tail (to word end + 1.0 s) is gone")
-local f = Th.find(src, d1, env(), word[1], word[2])
-check(f ~= nil and math.abs(f.level_db + 12) < 1e-9 and math.abs(f.d - (T0 + 1.4)) < 1e-9 and f.out_shape == 1,
+local f = Th.find(src, d1, env(), word[1], word[2], ramp)
+check(f ~= nil and math.abs(f.level_db + 12) < 1e-6 and math.abs(f.d - (T0 + 1.4)) < 1e-9 and f.out_shape == 1,
   "the edited throw is the one found for the word")
 
 reaper.Undo_DoUndo2(0)
-f = Th.find(src, d1, env(), word[1], word[2])
-check(f ~= nil and math.abs(f.level_db + 6) < 1e-9 and f.out_shape == 3, "after Undo the earlier throw is back")
+f = Th.find(src, d1, env(), word[1], word[2], ramp)
+check(f ~= nil and math.abs(f.level_db + 6) < 1e-6 and f.out_shape == 3, "after Undo the earlier throw is back")
 check(math.abs(val(T0 + 0.3) - 10 ^ (-6 / 20)) < 1e-3, "envelope after Undo: -6 dB again")
 
 local same = true

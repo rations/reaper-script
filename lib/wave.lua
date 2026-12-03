@@ -77,11 +77,11 @@ M.bounds = bounds
 -- d.lo_in / d.lo_out = the baseline before / after the throw, gain, default 0).
 function M.prepare(d)
   local g = 10 ^ (d.level_db / 20)
-  local lo = { ["in"] = d.lo_in or 0, hold = 0, out = d.lo_out or 0 }
+  local lo = { ["in"] = d.lo_in or 0, hold = Fd.section_lo("hold", d.lo_in, d.lo_out), out = d.lo_out or 0 }
   d.fn = {}
   for _, sec in ipairs({ "in", "hold", "out" }) do
     d.fn[sec] = Fd.curve(Fd.base(sec, d.in_shape or 1, d.out_shape or Fd.NATURAL, g, d.mode or 1, lo[sec]),
-      Fd.nodes(d.pts, sec), g, d.mode or 1)
+      Fd.nodes(d.pts, sec), g, d.mode or 1, lo[sec])
   end
 end
 
@@ -357,7 +357,7 @@ function M.draw(p)
     -- user points (double-click the line to add; drag; double-click or right-click to delete)
     local function pt_screen(q)
       local s0, s1 = bounds(d, q.sec)
-      return tx(s0 + q.x * (s1 - s0)), gy(q.r * gtop)
+      return tx(s0 + q.x * (s1 - s0)), gy(Fd.node_gain(q.r, gtop, mode, Fd.section_lo(q.sec, d.lo_in, d.lo_out)))
     end
     local function point_at(mx, my)
       if hidden then return nil end
@@ -397,7 +397,8 @@ function M.draw(p)
             local s0, s1 = bounds(d, sec)
             if s1 > s0 then
               local x = (t - s0) / (s1 - s0)
-              local q = { sec = sec, x = x, r = d.fn[sec](x) }
+              local q = { sec = sec, x = x,
+                r = Fd.node_r(gtop * d.fn[sec](x), gtop, mode, Fd.section_lo(sec, d.lo_in, d.lo_out)) }
               d.pts[#d.pts + 1] = q
               M.dragging, M.drag_pt = "pt", q
               M.grab = { mx = mx, my = my, x = q.x, r = q.r }
@@ -475,9 +476,10 @@ function M.draw(p)
           if p.snap then tg = reaper.SnapToGrid(0, tg) end
           if lo <= hi then q.x = math.max(lo, math.min(hi, (tg - s0) / (s1 - s0))) end
           -- vertical movement in REAPER's envelope scale, like dragging a point in its envelope lane
-          local r0 = reaper.ScaleToEnvelopeMode(mode, M.grab.r * gtop)
+          local qlo = Fd.section_lo(q.sec, d.lo_in, d.lo_out)
+          local r0 = reaper.ScaleToEnvelopeMode(mode, Fd.node_gain(M.grab.r, gtop, mode, qlo))
           local gain = reaper.ScaleFromEnvelopeMode(mode, math.max(0, math.min(rmax, r0 + (M.grab.my - my) / h * rmax)))
-          q.r = gain / gtop
+          q.r = Fd.node_r(gain, gtop, mode, qlo)
         end
       elseif M.dragging == "cursor" then
         if playing then M.cursor_preview = t else reaper.SetEditCurPos(t, false, false) end

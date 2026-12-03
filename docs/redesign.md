@@ -35,14 +35,31 @@ removes the second copy altogether.
 | `lib/sends.lua` | Writing a throw into a lane (unchanged maths, works on any lane). |
 | `lib/ui.lua`, `lib/wave.lua` | The editor shows the selected lane; a Volume / Pan choice per return; the other lane drawn faintly behind. |
 
+## How it works now (steps 1-3, done)
+
+- **Reading:** `readback.lua` finds every bump in the lane (points rising from the level around them to a peak and
+  falling back); two throws that overlap meet at the lowest point between them. Each bump becomes a draft with the
+  closest fade shapes and user points where the lane differs, so writing it again leaves the lane as it is.
+- **Words:** `throws.lua` links a bump to the words it was made for (and the note values), by where its open part
+  lies. A bump drawn in REAPER is a throw too; a long one (hold over 4 s) is a ride of the baseline, not a throw.
+- **Writing:** `sends.replace` takes out only the edited throw's own points and keeps the lane's level at its first
+  and last point, so the baseline, a neighbour and anything drawn in REAPER outside it never change. Deleting a
+  throw gives a neighbour back the tail it cut, or lets the next one start from the baseline.
+- **Sync:** the window checks the lane's signature several times a second; when it changed (REAPER edit, Undo) the
+  throw is read again and shown as the lane has it. The editor never writes unless something is changed in it.
+- **User points** sit between the section's baseline and the throw level (lane scale), so changing the level keeps
+  them in place and never pushes them below the baseline.
+- No fingerprints, no stored shapes, no redrawing of other throws. Tests: `tests/lane_test.lua`.
+
+Not yet: a throw lower than the baseline (a dip) is written but not read back as a throw (comes with pan, where
+throws go both ways).
+
 ## Steps (each one tested in REAPER and committed on this branch)
 
-1. **Lane layer:** `lane.lua` for volume (same behaviour as today), every envelope call goes through it.
-2. **Throws from the lane only:** `throws.find` / `list` come from the lane's bumps; the records keep words and
-   note values only. Tests: edits in REAPER (move points, baseline, add/delete points, Undo) always load.
-3. **Live sync:** the editor re-reads the lane when its points change (cheap signature check), also while REAPER
-   plays; preview and editing unchanged.
-4. **Pan lane:** pan envelope per send, pan scale and centre, bumps either side of the baseline, panel shows L/R.
+1. ~~Throws from the lane only~~ (done): see above.
+2. ~~Edits change only the edited throw~~ (done).
+3. ~~Live sync~~ (done).
+4. **Lane layer + pan lane:** `lane.lua` (volume / pan) under the reader and writer; pan envelope per send, pan scale and centre, bumps either side of the baseline, panel shows L/R.
    The sign of REAPER's pan envelope values (which side is +1) is measured in REAPER first, not assumed.
 5. **Both lanes in the editor:** Volume / Pan switch per return, the other one drawn faintly.
 6. **Clean-up:** fingerprint code and its tests retired; docs and tests updated; then merged to `master` when the

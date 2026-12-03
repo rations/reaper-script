@@ -11,6 +11,7 @@ local Wv = require("wave")
 local Fd = require("fades")
 local Th = require("throws")
 local Pv = require("preview")
+local Rb = require("readback")
 local Dv = require("draftvals")
 
 local M = {}
@@ -115,10 +116,10 @@ local function refresh(force)
     if env then
       -- words under a throw (fade-in to the end of its tail) that is in the envelope now. Taken from the throw
       -- records, not from the level: with a baseline of effect under the whole track the send is never closed.
-      local throws = Th.list(st.src, s.dest, env, -math.huge, math.huge)
+      local throws = Th.list(st.src, s.dest, env, -math.huge, math.huge, st.cfg.ramp_ms / 1000)
       for i, w in ipairs(st.words) do
         for _, r in ipairs(throws) do
-          if r.a <= w.t1 + 0.001 and r.d >= w.t0 then
+          if r.span[1] <= w.t1 + 0.001 and r.span[2] >= w.t0 then
             st.pulsed[i] = st.pulsed[i] or {}
             table.insert(st.pulsed[i], s.label)
             break
@@ -210,62 +211,28 @@ local function throw_for(sp)
     in_shape = st.cfg.fade_in_shape, out_shape = st.cfg.fade_out_shape }
 end
 
--- Is record r a version of throw t (the draft being edited, or a throw picked in the waveform)? Same target (the
--- words / time selection it was made for), or the span that is in the envelope for it.
-local function version_of(r, t)
-  if r.sel and t.sel and math.abs(r.sel[1] - t.sel[1]) < 1e-6 and math.abs(r.sel[2] - t.sel[2]) < 1e-6 then return true end
-  local a, d = t.a, t.d
-  if t.applied then a, d = t.applied.a, t.applied.d end
-  return math.abs(r.a - a) < 1e-6 and math.abs(r.d - d) < 1e-6
-end
-
--- The throws on return s that are in the envelope now, except those skip(r) is true for: the throws a write on s
--- keeps whole (sends.render redraws the ones next to or under the change from their own settings).
-local function keep_on(s, env, skip)
-  local out = {}
-  if not env then return out end
-  for _, r in ipairs(Th.list(st.src, s.dest, env, -math.huge, math.huge)) do
-    if not (skip and skip(r)) then out[#out + 1] = r end
-  end
-  return out
-end
-
--- Remove: the throws over each target span, its hold and tail (as the defaults give them) are taken out; the send
--- goes back to its level around them. Throws of other words that overlap are kept whole (sends.render).
+-- Remove: the throw on each target (the selected words, or Throw Editor's time selection) is taken out of the lane;
+-- the send goes back to its level around it. Nothing else in the lane changes; where there is no throw, nothing is
+-- written.
 local function do_remove(s)
   Pv.stop() -- a live preview is taken away before writing for real
   local spans, kind = target_spans()
   if #spans == 0 then st.msg = "Select words, or Shift+drag a time selection in the throw editor's ruler." return end
   local ramp = st.cfg.ramp_ms / 1000
   local env = S.peek_env(st.src, s.idx)
-  local out, owned = {}, {}
+  local found, seen = {}, {}
   for _, sp in ipairs(spans) do
-    -- the word's own throw as it is now (moved start, longer tail...), and at least the default length after it
-    local c = sp.t1 + L("hold", sp.t1)
-    local t0, t1 = sp.t0, c + L("fade_out", c)
-    local rec = env and Th.find(st.src, s.dest, env, sp.t0, sp.t1)
-    if rec then t0, t1 = math.min(t0, rec.a), math.max(t1, rec.d) owned[#owned + 1] = rec end
-    out[#out + 1] = { t0 = t0, t1 = t1 }
+    local t = env and Th.find(st.src, s.dest, env, sp.t0, sp.t1, ramp)
+    if t and not seen[t.span[1]] then seen[t.span[1]] = true found[#found + 1] = t end
   end
-  local desc = string.format("Throw Editor: Remove → %s (%d %s)", s.label, #out, #out == 1 and "span" or "spans")
-  -- kept: throws whose open part (A to C) is outside the target words / time selection, other than their own throws
-  local keep = keep_on(s, env, function(r)
-    for _, sp in ipairs(spans) do
-      if r.a < sp.t1 and r.c > sp.t0 then return true end
-    end
-    for _, rec in ipairs(owned) do if version_of(r, rec) then return true end end
-    return false
-  end)
-  local ok, rewritten = S.apply(st.src, s.idx, s.label, out, "remove", S.db_to_gain(st.cfg.level_db), ramp, desc, keep)
-  if ok then
-    st.msg = desc:gsub("^Throw Editor: ", "") .. " — on " .. kind
-    -- the throws drawn again are recorded again (records no longer in the envelope are not found)
-    Th.record(st.src, s.dest, S.peek_env(st.src, s.idx), rewritten)
-    st.draft_sig, st.draft_tsig = nil, nil -- the throw editor reloads: no throw there now
-    st.keep_view = true
-  else
-    st.msg = "Could not get the send's volume envelope."
-  end
+  if #found == 0 then st.msg = string.format("No throw on %s to remove.", s.label) return end
+  local desc = string.format("Throw Editor: Remove → %s (%d %s)", s.label, #found, #found == 1 and "throw" or "throws")
+  local olds = {}
+  for _, t in ipairs(found) do olds[#olds + 1] = t.span end
+  S.clear_many(st.src, { { idx = s.idx, spans = olds } }, ramp, desc)
+  st.msg = desc:gsub("^Throw Editor: ", "") .. " — on " .. kind
+  st.draft_sig, st.draft_tsig = nil, nil -- the throw editor reloads: no throw there now
+  st.keep_view = true
   refresh(true)
 end
 
@@ -279,8 +246,10 @@ local function undo_all()
   Pv.stop()
   local jobs, total = {}, 0
   for _, s in ipairs(st.sends) do
-    local spans = Th.spans(st.src, s.dest)
-    if #spans > 0 and S.peek_env(st.src, s.idx) then
+    local env = S.peek_env(st.src, s.idx)
+    local spans = {}
+    for _, t in ipairs(env and Th.made(st.src, s.dest, env, st.cfg.ramp_ms / 1000) or {}) do spans[#spans + 1] = t.span end
+    if #spans > 0 then
       jobs[#jobs + 1] = { idx = s.idx, spans = spans }
       total = total + #spans
     end
@@ -290,7 +259,7 @@ local function undo_all()
   if reaper.ShowMessageBox(string.format("Remove every throw on %s's returns (%d %s)?\n\n" ..
       "Your lyric edits stay. Cmd+Z (Edit > Undo) brings the throws back.", name, #jobs,
       #jobs == 1 and "return" or "returns"), "Throw Editor: Undo all", 4) ~= 6 then return end
-  S.remove_many(st.src, jobs, st.cfg.ramp_ms / 1000, "Throw Editor: Undo all (" .. name .. ")")
+  S.clear_many(st.src, jobs, st.cfg.ramp_ms / 1000, "Throw Editor: Undo all (" .. name .. ")")
   st.msg = string.format("Undo all: every throw on %s's returns removed (Cmd+Z brings them back)", name)
   st.draft_sig, st.draft_tsig = nil, nil -- the throw editor reloads (no throws now)
   st.keep_view = true
@@ -915,20 +884,23 @@ end
 ---------------------------------------------------------------- throw editor (waveform, bottom left)
 
 -- Build the draft throw from the target + settings (called when either changes, or on "Reset").
--- If the target already has a throw on the editor's return (applied earlier, still unchanged), that throw is
--- loaded as it was applied (handles, level, shapes, points) so it can be edited again; `new` = ignore it.
+-- If the target has a throw in the editor's return lane, it is loaded as the lane has it now (handles, level,
+-- shapes, points: read from the lane, so changes made in REAPER are there) to be edited from there; `new` = ignore it.
+-- d.applied = {a, d, lo_in, lo_out}: where that throw's points are in the lane and the lane's level at its ends.
 local function reset_draft(new)
-  Pv.stop() -- a drag preview goes; the stored throws are checked against the real envelope
+  Pv.stop() -- a drag preview goes: the lane is read as it really is
   local keep_view = st.keep_view
   st.keep_view = nil
   st.base_key = nil  -- the next frame takes the new draft as "what is in the envelope" (nothing is written)
   local spans = target_spans()
   if #spans ~= 1 then st.draft = nil return end
   local s = find_send(st.wave_send)
-  local rec = (not new and s) and Th.find(st.src, s.dest, S.peek_env(st.src, s.idx), spans[1].t0, spans[1].t1) or nil
+  local env = s and S.peek_env(st.src, s.idx)
+  st.lane_sig = Rb.signature(env)
+  local rec = (not new and env) and Th.find(st.src, s.dest, env, spans[1].t0, spans[1].t1, st.cfg.ramp_ms / 1000) or nil
   if rec then
     rec.loaded = true
-    rec.applied = { a = rec.a, d = rec.d } -- range of the version in the envelope (cleared before rewriting it)
+    rec.applied = { a = rec.span[1], d = rec.span[2], lo_in = rec.lo_in, lo_out = rec.lo_out }
     st.draft = rec
   else
     local th = throw_for(spans[1])
@@ -971,22 +943,24 @@ local function env_top_db()
   return 6, ok and v or "?"
 end
 
--- Write the draft into the send envelope (one undo step), replacing the version written before, and remember it.
+-- Write the draft into the send's lane (one undo step), in place of the throw it was loaded from: only that throw's
+-- points change (sends.replace), so nothing made in REAPER outside it is touched. The draft is linked to its words.
 local function commit(d, s)
   Pv.stop()
   local desc = string.format("Throw Editor: throw → %s", s.label)
-  -- the other throws on this return are kept whole: the ones next to or under this one are drawn again
-  local keep = keep_on(s, S.peek_env(st.src, s.idx), function(r) return version_of(r, d) end)
-  local ok, rewritten = S.apply(st.src, s.idx, s.label, { { t0 = d.a, t1 = d.c, fade_in = d.b - d.a, fade_out = d.d - d.c,
-    in_shape = d.in_shape, out_shape = d.out_shape, pts = d.pts,
-    clear = d.applied and { d.applied.a, d.applied.d } or nil } }, "pulse",
-    S.db_to_gain(d.level_db), st.cfg.ramp_ms / 1000, desc, keep)
-  if ok then
-    local recs = {}
-    for _, r in ipairs(rewritten) do recs[#recs + 1] = r end
-    recs[#recs + 1] = d
-    Th.record(st.src, s.dest, S.peek_env(st.src, s.idx), recs)
-    d.loaded, d.applied = true, { a = d.a, d = d.d }
+  local ramp = st.cfg.ramp_ms / 1000
+  local old = d.applied and { d.applied.a, d.applied.d } or nil
+  if S.edit(st.src, s.idx, old, S.from_draft(d), ramp, desc) then
+    Th.link(st.src, s.dest, d)
+    local ea, eb = S.edges(d.a, d.c, ramp, d.b - d.a, d.d - d.c)
+    local env = S.peek_env(st.src, s.idx)
+    local _, lo_in = reaper.Envelope_Evaluate(env, ea, 48000, 1)
+    local _, lo_out = reaper.Envelope_Evaluate(env, eb, 48000, 1)
+    local mode = reaper.GetEnvelopeScalingMode(env)
+    d.loaded = true
+    d.applied = { a = ea, d = eb, lo_in = reaper.ScaleFromEnvelopeMode(mode, lo_in),
+      lo_out = reaper.ScaleFromEnvelopeMode(mode, lo_out) }
+    st.lane_sig = Rb.signature(env)
     st.msg = desc:gsub("^Throw Editor: ", "") .. " (written)"
   else
     st.msg = "Could not get the send's volume envelope."
@@ -994,19 +968,23 @@ local function commit(d, s)
   refresh(true)
 end
 
--- Delete one throw (right-click > Delete throw in the throw editor): its whole span A..D (as it is in the envelope)
--- is taken out, back to the send's level around it, one undo step. r = the draft being edited or another throw on
--- the return.
+-- Delete one throw (right-click > Delete throw in the throw editor): its points are taken out of the lane, which
+-- runs straight from its level at the throw's first point to its level at the last (a throw whose tail it started
+-- in gets that tail back), one undo step. r = the draft being edited or another throw on the return.
 local function delete_throw(r, s)
   Pv.stop()
-  local a, d = r.a, r.d
-  if r.applied then a, d = r.applied.a, r.applied.d end -- the version in the envelope
+  local ramp = st.cfg.ramp_ms / 1000
+  local old = r.applied and { r.applied.a, r.applied.d } or (r.span and { r.span[1], r.span[2] })
+  if not old then return end
+  local env = S.peek_env(st.src, s.idx)
+  local left, right -- a throw whose tail it starts in, a throw starting in its tail
+  for _, t in ipairs(env and Th.list(st.src, s.dest, env, old[1] - 1e-6, old[2] + 1e-6, ramp) or {}) do
+    if math.abs(t.span[2] - old[1]) < 1e-6 and t.span[1] < old[1] then left = t end
+    if math.abs(t.span[1] - old[2]) < 1e-6 and t.span[2] > old[2] then right = t end
+  end
   local desc = string.format("Throw Editor: delete throw → %s", s.label)
-  local keep = keep_on(s, S.peek_env(st.src, s.idx), function(x) return version_of(x, r) end)
-  local ok, rewritten = S.apply(st.src, s.idx, s.label, { { t0 = a, t1 = d } }, "remove", 1, st.cfg.ramp_ms / 1000, desc, keep)
-  if ok then
+  if S.delete(st.src, s.idx, old, left, right, ramp, desc) then
     st.msg = desc:gsub("^Throw Editor: ", "")
-    Th.record(st.src, s.dest, S.peek_env(st.src, s.idx), rewritten) -- neighbours drawn again (tails given back)
   else
     st.msg = "Could not get the send's volume envelope."
   end
@@ -1157,15 +1135,12 @@ local function draw_wave_panel()
   -- the send envelope's scaling (read only; the envelope is not activated here)
   local senv = s and reaper.GetTrackSendInfo_Value(st.src, 0, s.idx, "P_ENV:<VOLENV")
   if d then d.mode = (senv and reaper.ValidatePtr2(0, senv, "TrackEnvelope*")) and reaper.GetEnvelopeScalingMode(senv) or 1 end
-  -- the send's level around the draft (its baseline), as writing it would find it: the version of this throw that
-  -- is in the envelope (d.applied) and a live preview of it are skipped over, so they are not taken for the baseline
+  -- the send's level around the draft (its baseline), as writing it will find it (sends.levels_for): inside the
+  -- throw it was loaded from, the lane's level at that throw's ends; a live preview is skipped over
   if d then
     local ramp = st.cfg.ramp_ms / 1000
-    local own = {}
-    if d.applied then own[#own + 1] = { d.applied.a - ramp, d.applied.d + ramp } end
-    if Pv.span() then own[#own + 1] = Pv.span() end
     local ea, eb = S.edges(d.a, d.c, ramp, d.b - d.a, d.d - d.c)
-    d.lo_in, d.lo_out = S.levels_around(env, ea, eb, own)
+    d.lo_in, d.lo_out = S.levels_for(env, ea, eb, d.applied, Pv.span() and { Pv.span() } or nil)
   end
   -- Auto-scroll (page jumps), not while something is being dragged:
   --  * playback: when the play line leaves the page it was on (runs off the right edge, loops or jumps back), or
@@ -1211,11 +1186,11 @@ local function draw_wave_panel()
     local now = reaper.time_precise()
     if key ~= st.vt_key or now - (st.vt_t or 0) > 0.5 then
       st.vt_key, st.vt_t = key, now
-      st.vt_list = Th.list(st.src, s.dest, env, st.view0, st.view1)
+      st.vt_list = Th.list(st.src, s.dest, env, st.view0, st.view1, st.cfg.ramp_ms / 1000)
     end
     for _, r in ipairs(st.vt_list or {}) do
       local mine = d and ((r.sel and d.sel and math.abs(r.sel[1] - d.sel[1]) < 1e-6 and math.abs(r.sel[2] - d.sel[2]) < 1e-6)
-        or (d.applied and math.abs(r.a - d.applied.a) < 1e-6 and math.abs(r.d - d.applied.d) < 1e-6))
+        or (d.applied and math.abs(r.span[1] - d.applied.a) < 1e-6 and math.abs(r.span[2] - d.applied.d) < 1e-6))
       if not mine then others[#others + 1] = r end
     end
   end
@@ -1294,8 +1269,7 @@ local function draw_wave_panel()
     if not st.base_key then st.base_key = key end
     if Wv.dragging or st.panel_active then -- (re-read: a drag may have started in Wv.draw this frame)
       if key ~= st.base_key or Pv.active() then
-        Pv.update(st.src, s.idx, s.dest, d, ramp, key, 0.04,
-          function(e) return keep_on(s, e, function(r) return version_of(r, d) end) end)
+        Pv.update(st.src, s.idx, s.dest, d, ramp, key, 0.04)
       end
     elseif Wv.rdrag then -- the time selection is being moved: the editor follows when it is let go
     elseif key ~= st.base_key then
@@ -1303,17 +1277,27 @@ local function draw_wave_panel()
       st.base_key = Pv.key(d, ramp, s.idx)
     else
       if Pv.active() then Pv.stop() end -- a drag that ended where it started
-      -- after Undo/Redo (or a change in REAPER) show the version that is in the envelope now
+      -- The lane changed in REAPER (points moved, the baseline ridden, Undo/Redo...): show what it has now. Checked
+      -- often and cheaply (the lane's signature); the throw is read again only when the lane really changed, and
+      -- the draft is replaced only if the throw there is not what the editor shows (so a throw just written here
+      -- stays as it was drawn). Nothing is written.
       local now = reaper.time_precise()
-      -- (also when there is no throw here: Undo of a Delete / Remove brings it back)
-      if now - (st.undo_check or 0) > 0.5 then
-        st.undo_check = now
-        local sp = target_spans()[1]
-        local rec = sp and Th.find(st.src, s.dest, S.peek_env(st.src, s.idx), sp.t0, sp.t1)
-        if (d.loaded and (not rec or not Th.same(rec, d))) or (not d.loaded and rec) then
-          local v0, v1 = st.view0, st.view1
-          reset_draft()
-          st.view0, st.view1 = v0, v1
+      if now - (st.sync_check or 0) > 0.15 then
+        st.sync_check = now
+        local env = S.peek_env(st.src, s.idx)
+        local sig = Rb.signature(env)
+        if sig ~= st.lane_sig then
+          st.lane_sig = sig
+          local sp = target_spans()[1]
+          local rec = sp and env and Th.find(st.src, s.dest, env, sp.t0, sp.t1, ramp)
+          if (d.loaded and (not rec or not Th.same(rec, d))) or (not d.loaded and rec) then
+            local v0, v1 = st.view0, st.view1
+            reset_draft()
+            st.view0, st.view1 = v0, v1
+          elseif rec and d.loaded then
+            d.applied = { a = rec.span[1], d = rec.span[2], lo_in = rec.lo_in, lo_out = rec.lo_out }
+          end
+          refresh(true)
         end
       end
     end

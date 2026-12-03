@@ -206,13 +206,13 @@ function M.write_pulse(env, t0, t1, gain, ramp, fade_in, fade_out, in_shape, out
   if top0 > t1 then top0 = t1 end
   -- the baseline on each side, read before anything is deleted
   local lo_in, lo_out = M.levels_around(env, a, b)
-  local LO = { ["in"] = lo_in, out = lo_out, hold = 0 }
+  local LO = { ["in"] = lo_in, out = lo_out, hold = Fd.section_lo("hold", lo_in, lo_out) }
   -- Points between the ends of a section (start time ts, length len): the user's points, plus inner points so
   -- each piece between them follows its curve within 0.1 dB.
   local function section(sec, ts, len)
     local nodes = Fd.nodes(pts, sec)
     if sec == "hold" and #nodes == 0 then return end
-    local f = Fd.curve(Fd.base(sec, in_shape, out_shape, gain, mode, LO[sec]), nodes, gain, mode)
+    local f = Fd.curve(Fd.base(sec, in_shape, out_shape, gain, mode, LO[sec]), nodes, gain, mode, LO[sec])
     local xs = { 0 }
     for _, q in ipairs(nodes) do xs[#xs + 1] = q.x end
     xs[#xs + 1] = 1
@@ -249,29 +249,6 @@ function M.write_pulse(env, t0, t1, gain, ramp, fade_in, fade_out, in_shape, out
   return lo_in, lo_out
 end
 
---[[ Take the throws out between t0 and t1 (and `ramp` around them): the send goes back to the level around them.
-  The points there are deleted and the envelope's level just outside is kept on both sides. If the two sides differ
-  (the span cuts through a throw, or the baseline changes under it), it drops straight to the lower one at t0 / t1:
-  a throw crossing the edge is cut cleanly. With the send closed around the throws (baseline 0) this is exactly
-  what it was before baselines were kept. ]]
-function M.remove_range(env, t0, t1, ramp)
-  local mode = reaper.GetEnvelopeScalingMode(env)
-  local z = reaper.ScaleToEnvelopeMode(mode, 0)
-  local before = value_at(env, t0 - ramp - EPS)
-  local after = value_at(env, t1 + ramp + EPS)
-  local lo = math.min(before, after)
-  reaper.DeleteEnvelopePointRange(env, t0 - ramp - EPS, t1 + ramp + EPS)
-  if before > z + 1e-9 then
-    reaper.InsertEnvelopePoint(env, t0 - ramp, before, 0, 0, false, true)
-    if before > lo + 1e-9 then reaper.InsertEnvelopePoint(env, t0, lo, 0, 0, false, true) end
-  end
-  if after > z + 1e-9 then
-    if after > lo + 1e-9 then reaper.InsertEnvelopePoint(env, t1, lo, 0, 0, false, true) end
-    reaper.InsertEnvelopePoint(env, t1 + ramp, after, 0, 0, false, true)
-  end
-  reaper.Envelope_SortPoints(env)
-end
-
 -- Existing envelope for highlighting only (never activates anything).
 function M.peek_env(src, send_idx)
   local env = reaper.GetTrackSendInfo_Value(src, 0, send_idx, "P_ENV:<VOLENV")
@@ -280,142 +257,132 @@ function M.peek_env(src, send_idx)
   return env
 end
 
---[[ Rewrite part of the envelope: clear some spans, write some throws, and keep the other throws that overlap them.
-  clear:  { {s, e}, ... } point ranges to clear (a throw's old version, a removed throw; already padded by ramp)
-  writes: throws to write { {t0=, t1=, gain=, fade_in=, fade_out=, in_shape=, out_shape=, pts=}, ... }
-  keep:   the other throws on this send that are in the envelope now (throw records: a, b, c, d, level_db, in_shape,
-          out_shape, pts), to be left as they are.
-  Every part of the envelope that changes is widened to take in the kept throws overlapping it (and the ones
-  overlapping those). In each such part the level just outside it is the baseline: the part is cleared back to it
-  and its throws are written again, in order of their start, each from the level the envelope has where it starts
-  (the baseline, or the tail of an earlier throw it starts in) and back to the level after it. So a throw written
-  next to or over another one never takes that throw's level for the baseline, and the other throw is redrawn whole
-  from its own settings (a neighbour that is moved or deleted gives back the tail it had cut).
-  Returns the kept throws that were written again (their envelope changed: the caller records them again). ]]
-function M.render(env, clear, writes, keep, ramp)
+-- The write-style throw for a throw editor draft (a, b, c, d, level_db, in_shape, out_shape, pts).
+function M.from_draft(d)
+  return { t0 = d.a, t1 = d.c, gain = 10 ^ (d.level_db / 20), fade_in = d.b - d.a, fade_out = d.d - d.c,
+    in_shape = d.in_shape, out_shape = d.out_shape, pts = d.pts }
+end
+
+--[[ The one way Throw Editor changes a lane (no undo point; edit / delete / clear_many and the live preview wrap it).
+  old = {A, D}: the first and last point of a throw in the lane now (or nil). Its points are taken out and the lane's
+  level at A and at D is kept there (a point each), so nothing outside A..D changes: the baseline, a neighbour whose
+  tail it starts in, the next throw. Between them the lane runs straight until the new throw is written.
+  w (or nil) = the new throw (write_pulse arguments); it starts from / returns to the lane's level where its first
+  and last point land. ]]
+function M.replace(env, old, w, ramp)
+  if old then
+    local va, vd = value_at(env, old[1]), value_at(env, old[2])
+    reaper.DeleteEnvelopePointRange(env, old[1] - EPS, old[2] + EPS)
+    reaper.InsertEnvelopePoint(env, old[1], va, 0, 0, false, true)
+    if old[2] > old[1] + EPS then reaper.InsertEnvelopePoint(env, old[2], vd, 0, 0, false, true) end
+    reaper.Envelope_SortPoints(env)
+  end
+  if w then M.write_pulse(env, w.t0, w.t1, w.gain, ramp, w.fade_in, w.fade_out, w.in_shape, w.out_shape, w.pts) end
+end
+
+--[[ The levels (gain) a throw whose points run from a to b starts from and returns to, as replace will find them:
+  inside `base` = {a=A, d=D, lo_in=, lo_out=} (the throw being edited, as it was read from the lane: its span and the
+  lane's level at its ends) the straight line between those levels; elsewhere the lane. `own` = spans { {s, e} } of
+  the lane that a live preview has changed: skipped over (outside them the lane is as it was). ]]
+function M.levels_for(env, a, b, base, own)
+  if not env then return 0, 0 end
   local mode = reaper.GetEnvelopeScalingMode(env)
-  local z = reaper.ScaleToEnvelopeMode(mode, 0)
-  local items = {} -- everything to write: {span = {s, e}, w = write-style throw, keep = record or nil, order}
-  for _, w in ipairs(writes or {}) do
-    local a, b = M.edges(w.t0, w.t1, ramp, w.fade_in, w.fade_out)
-    items[#items + 1] = { span = { a, b }, w = w, order = 2 }
-  end
-  local ivs = {}
-  for _, c in ipairs(clear or {}) do ivs[#ivs + 1] = { c[1], c[2] } end
-  for _, it in ipairs(items) do ivs[#ivs + 1] = { it.span[1], it.span[2] } end
-  local function merge()
-    table.sort(ivs, function(x, y) return x[1] < y[1] end)
-    local out = {}
-    for _, iv in ipairs(ivs) do
-      local last = out[#out]
-      if last and iv[1] <= last[2] + EPS then last[2] = math.max(last[2], iv[2]) else out[#out + 1] = { iv[1], iv[2] } end
-    end
-    ivs = out
-  end
-  merge()
-  -- take in the kept throws that overlap a changing part, until no more do
-  local taken = {}
-  local spans = {}
-  for i, k in ipairs(keep or {}) do spans[i] = { M.edges(k.a, k.c, ramp, k.b - k.a, k.d - k.c) } end
-  local grew = true
-  while grew do
-    grew = false
-    for i, sp in ipairs(spans) do
-      if not taken[i] then
-        for _, iv in ipairs(ivs) do
-          if sp[1] <= iv[2] + EPS and sp[2] >= iv[1] - EPS then
-            taken[i], grew = true, true
-            ivs[#ivs + 1] = { sp[1], sp[2] }
-            break
-          end
+  local function inside(t, s0, s1) return t >= s0 - EPS and t <= s1 + EPS end
+  local function at(t, dir)
+    for _ = 1, 8 do
+      local moved = false
+      for _, sp in ipairs(own or {}) do
+        if inside(t, sp[1], sp[2]) and not (base and inside(t, base.a, base.d)) then
+          t = (dir < 0) and (sp[1] - 2 * EPS) or (sp[2] + 2 * EPS)
+          moved = true
         end
       end
+      if not moved then break end
     end
-    if grew then merge() end
-  end
-  local rewritten = {}
-  for i, k in ipairs(keep or {}) do
-    if taken[i] then
-      rewritten[#rewritten + 1] = k
-      items[#items + 1] = { span = spans[i], keep = k, order = 1, w = { t0 = k.a, t1 = k.c, gain = 10 ^ (k.level_db / 20),
-        fade_in = k.b - k.a, fade_out = k.d - k.c, in_shape = k.in_shape, out_shape = k.out_shape, pts = k.pts } }
+    if base and inside(t, base.a, base.d) then
+      local ra = reaper.ScaleToEnvelopeMode(mode, base.lo_in or 0)
+      local rd = reaper.ScaleToEnvelopeMode(mode, base.lo_out or 0)
+      local u = (base.d > base.a) and math.min(1, math.max(0, (t - base.a) / (base.d - base.a))) or 0
+      return reaper.ScaleFromEnvelopeMode(mode, ra + (rd - ra) * u)
     end
+    return reaper.ScaleFromEnvelopeMode(mode, value_at(env, t))
   end
-  -- clear each part back to its baseline (the level just outside it; all parts are read before any is changed)
-  local lo = {}
-  for n, iv in ipairs(ivs) do lo[n] = { value_at(env, iv[1] - EPS), value_at(env, iv[2] + EPS) } end
-  for n, iv in ipairs(ivs) do
-    reaper.DeleteEnvelopePointRange(env, iv[1] - EPS, iv[2] + EPS)
-    if lo[n][1] > z + 1e-9 or lo[n][2] > z + 1e-9 then
-      reaper.InsertEnvelopePoint(env, iv[1], lo[n][1], 0, 0, false, true)
-      reaper.InsertEnvelopePoint(env, iv[2], lo[n][2], 0, 0, false, true)
-    end
-  end
-  reaper.Envelope_SortPoints(env)
-  -- write the throws in order of their start (kept throws before a new one starting at the same time)
-  for n, it in ipairs(items) do it.n = n end
-  table.sort(items, function(x, y)
-    if math.abs(x.span[1] - y.span[1]) > 1e-12 then return x.span[1] < y.span[1] end
-    if x.order ~= y.order then return x.order < y.order end
-    return x.n < y.n
-  end)
-  for _, it in ipairs(items) do
-    local w = it.w
-    M.write_pulse(env, w.t0, w.t1, w.gain, ramp, w.fade_in, w.fade_out, w.in_shape, w.out_shape, w.pts)
-  end
-  return rewritten
+  return at(a - EPS, -1), at(b + EPS, 1)
 end
 
---[[ Apply an operation to one send for a list of spans, as ONE undo step.
-  op = "pulse" (spans get throws) or "remove". spans: { {t0=, t1=, fade_in=, fade_out=, in_shape=, out_shape=, pts=, clear=} }
-  in project time (fade_in/fade_out in seconds, shapes as in write_pulse; all optional).
-  keep (optional) = the other throws on this send in the envelope now (throw records), kept whole (see render).
-  Returns ok, and the kept throws that were written again (to be recorded again by the caller). ]]
-function M.apply(src, send_idx, dest_label, spans, op, gain, ramp, desc, keep)
+local function undo_block(desc, fn)
   reaper.Undo_BeginBlock()
   reaper.PreventUIRefresh(1)
-  local env = M.get_env(src, send_idx)
-  local rewritten = {}
-  if env then
-    local clear, writes = {}, {}
-    for _, s in ipairs(spans) do
-      -- s.clear = {a, d}: the previous version of a throw being re-edited; it is cleared first (same undo step)
-      if s.clear then clear[#clear + 1] = { s.clear[1] - ramp, s.clear[2] + ramp } end
-      if op == "remove" then clear[#clear + 1] = { s.t0 - ramp, s.t1 + ramp }
-      else
-        writes[#writes + 1] = { t0 = s.t0, t1 = s.t1, gain = gain, fade_in = s.fade_in or 0, fade_out = s.fade_out or 0,
-          in_shape = s.in_shape, out_shape = s.out_shape, pts = s.pts }
-      end
-    end
-    rewritten = M.render(env, clear, writes, keep, ramp)
-  end
-  reaper.PreventUIRefresh(-1)
-  reaper.TrackList_AdjustWindows(false)
-  reaper.UpdateArrange()
-  reaper.Undo_EndBlock(desc or ("Throw Editor: " .. op .. " on " .. dest_label), -1)
-  return env ~= nil, rewritten
-end
-
--- Close several sends of src over several spans, as ONE undo step (used by "Undo all").
--- jobs = { {idx = send index, spans = { {t0, t1}, ... }}, ... }. Envelopes that are not active are left alone.
--- Returns the number of spans cleared.
-function M.remove_many(src, jobs, ramp, desc)
-  reaper.Undo_BeginBlock()
-  reaper.PreventUIRefresh(1)
-  local n = 0
-  for _, j in ipairs(jobs) do
-    local env = M.peek_env(src, j.idx)
-    if env then
-      for _, sp in ipairs(j.spans) do
-        M.remove_range(env, sp[1], sp[2], ramp)
-        n = n + 1
-      end
-    end
-  end
+  local ok = fn()
   reaper.PreventUIRefresh(-1)
   reaper.TrackList_AdjustWindows(false)
   reaper.UpdateArrange()
   reaper.Undo_EndBlock(desc, -1)
+  return ok
+end
+
+-- Write throw w (from_draft) on send send_idx of src, in place of the throw whose points run old = {A, D} (or nil:
+-- a new throw), as ONE undo step. Returns false if the send has no volume envelope.
+function M.edit(src, send_idx, old, w, ramp, desc)
+  return undo_block(desc, function()
+    local env = M.get_env(src, send_idx)
+    if not env then return false end
+    M.replace(env, old, w, ramp)
+    return true
+  end)
+end
+
+-- Delete the throw whose points run old = {A, D}, as ONE undo step: the lane runs straight from its level at A to
+-- its level at D. left (optional) = the throw (draft read from the lane, with span) whose tail it started in: that
+-- tail is given back, running on to D with its own shape. right (optional) = the throw that started in its tail
+-- (at D): that one now starts from the level before the deleted throw, with its own shape.
+function M.delete(src, send_idx, old, left, right, ramp, desc)
+  return undo_block(desc, function()
+    local env = M.peek_env(src, send_idx)
+    if not env then return false end
+    if right and right.span and math.abs(right.span[1] - old[2]) < 1e-6 then
+      local va = value_at(env, old[1])
+      reaper.DeleteEnvelopePointRange(env, old[1] - EPS, old[2] + EPS)
+      reaper.InsertEnvelopePoint(env, old[1], va, 0, 0, false, true)
+      reaper.InsertEnvelopePoint(env, old[2], va, 0, 0, false, true)
+      reaper.Envelope_SortPoints(env)
+      M.replace(env, { right.span[1], right.span[2] }, M.from_draft(right), ramp)
+    else
+      M.replace(env, old, nil, ramp)
+    end
+    if left and left.span and math.abs(left.span[2] - old[1]) < 1e-6 then
+      local w = M.from_draft(left)
+      w.fade_out = old[2] - left.c
+      M.replace(env, { left.span[1], old[2] }, w, ramp)
+    end
+    return true
+  end)
+end
+
+-- Delete several throws on several sends of src, as ONE undo step (used by "Undo all" and Remove).
+-- jobs = { {idx = send index, spans = { {A, D}, ... }}, ... }. Throws that touch (one starting in another's tail)
+-- are taken out together: the lane runs from the level before the first to the level after the last.
+-- Returns the number of throws deleted.
+function M.clear_many(src, jobs, ramp, desc)
+  local n = 0
+  undo_block(desc, function()
+    for _, j in ipairs(jobs) do
+      local env = M.peek_env(src, j.idx)
+      if env then
+        local spans = {}
+        for _, sp in ipairs(j.spans) do spans[#spans + 1] = { sp[1], sp[2] } end
+        table.sort(spans, function(x, y) return x[1] < y[1] end)
+        local merged = {}
+        for _, sp in ipairs(spans) do
+          local last = merged[#merged]
+          if last and sp[1] <= last[2] + 1e-6 then last[2] = math.max(last[2], sp[2]) else merged[#merged + 1] = sp end
+        end
+        for _, sp in ipairs(merged) do M.replace(env, sp, nil, ramp) end
+        n = n + #spans
+      end
+    end
+    return true
+  end)
   return n
 end
 

@@ -1,10 +1,9 @@
--- Throw Editor: read a throw back from a send envelope as it is now.
+-- Throw Editor: read the throws from a send envelope's lane, as it is now. The lane is the only copy of a throw:
+-- what the throw editor shows is read from here every time the lane changes (in REAPER or in Throw Editor).
 --
--- A throw is recognised by its fingerprint (throws.lua): the envelope values Throw Editor wrote. When the user moves
--- its points in REAPER's envelope lane, or moves the baseline under it, the fingerprint no longer matches. Then the
--- throw is read from the envelope instead: the bump there (the points rising from the baseline to a peak and
--- falling back) becomes a draft (a, b, c, d, level, shapes, user points) that writes the same curve again, so the
--- throw editor loads it where the envelope is and it can be edited from there.
+-- Each bump in the lane (points rising from the level around it to a peak and falling back) becomes a draft
+-- (a, b, c, d, level, shapes, user points) that writes the same curve again, so the throw editor shows it where it
+-- is and it can be edited from there. Two throws that overlap meet at the lowest point between them.
 --
 -- A bump: from a peak, the points going out on each side while they fall (flat at the top is the hold), up to the
 -- point where the envelope stops falling (flat: the baseline) or rises again (the next throw). Its points are
@@ -24,16 +23,23 @@ local MAX_NODES = 48  -- user points added per section at most
 
 local cache = {} -- tostring(env) -> { sig =, list = bumps }
 
--- The envelope's points { {t=, r= (envelope value), g= (gain)} } and a signature that changes when they change.
+-- The envelope's points { {t=, r= (envelope value)} } and a signature that changes when they change.
 local function read_points(env, mode)
-  local P, s1, s2 = {}, 0, 0
+  local P, s1, s2, s3 = {}, 0, 0, 0
   local n = reaper.CountEnvelopePoints(env)
   for k = 0, n - 1 do
-    local _, t, v = reaper.GetEnvelopePoint(env, k)
+    local _, t, v, shape, tension = reaper.GetEnvelopePoint(env, k)
     P[#P + 1] = { t = t, r = v }
-    s1, s2 = s1 + t * (k + 1), s2 + v * (k + 1)
+    s1, s2, s3 = s1 + t * (k + 1), s2 + v * (k + 1), s3 + (shape + tension) * (k + 1)
   end
-  return P, string.format("%d:%d:%.17g:%.17g", mode, n, s1, s2)
+  return P, string.format("%d:%d:%.17g:%.17g:%.17g", mode, n, s1, s2, s3)
+end
+
+-- A string that changes whenever the lane's points change (cheap: reads the points, no fitting).
+function M.signature(env)
+  if not env then return "" end
+  local _, sig = read_points(env, reaper.GetEnvelopeScalingMode(env))
+  return sig
 end
 
 -- From the peak's point i, going dir (-1 / +1): the last point of the bump on that side.
@@ -125,9 +131,9 @@ local function fit(env, bp, i0, i1, sec, level, lo)
       end
       if not pick then break end
       taken[pick.k] = true
-      nodes[#nodes + 1] = { sec = sec, x = pick.x, r = pick.g / level }
+      nodes[#nodes + 1] = { sec = sec, x = pick.x, r = Fd.node_r(pick.g, level, mode, lo) }
       table.sort(nodes, function(p1, p2) return p1.x < p2.x end)
-      e = errs(Fd.curve(b, nodes, level, mode))
+      e = errs(Fd.curve(b, nodes, level, mode, lo))
     end
     return nodes, e
   end
@@ -146,9 +152,12 @@ local function fit(env, bp, i0, i1, sec, level, lo)
   return shape, nodes
 end
 
--- The draft that writes bump bp again: { a, b, c, d, level_db, in_shape, out_shape, pts }. Computed once per bump.
-function M.throw(env, bp)
-  if bp.fit then return bp.fit end
+-- The draft that writes bump bp again: { a, b, c, d, level_db, in_shape, out_shape, pts, span = {A, D},
+-- lo_in, lo_out (gain at A and D) }. ramp = the edge length Throw Editor writes for a fade of 0 (sends.edges): a
+-- rise or fall that is just that edge (straight) is read as a fade of 0, as it was made. Computed once per bump.
+function M.throw(env, bp, ramp)
+  ramp = ramp or 0
+  if bp.fit and bp.fit_ramp == ramp then return bp.fit end
   local P = bp.P
   local level = P[bp.ip].g
   if not level or level <= 0 then return nil end
@@ -157,12 +166,17 @@ function M.throw(env, bp)
   local pts = {}
   for _, q in ipairs(pin) do pts[#pts + 1] = q end
   if bp.iC > bp.iB then
-    local _, ph = fit(env, bp, bp.iB, bp.iC, "hold", level, 0)
+    local _, ph = fit(env, bp, bp.iB, bp.iC, "hold", level, Fd.section_lo("hold", P[bp.iA].g, P[bp.iD].g))
     for _, q in ipairs(ph) do pts[#pts + 1] = q end
   end
   for _, q in ipairs(pout) do pts[#pts + 1] = q end
-  bp.fit = { a = bp.a, b = bp.b, c = bp.c, d = bp.d, level_db = 20 * math.log(level, 10), in_shape = in_shape,
-    out_shape = out_shape, pts = pts }
+  local a, d = bp.a, bp.d
+  local edge = function(len, shape, n) return ramp > 0 and n == 0 and shape == 1 and math.abs(len - ramp) < 1e-6 end
+  if edge(bp.b - bp.a, in_shape, #pin) then a = bp.b end
+  if edge(bp.d - bp.c, out_shape, #pout) then d = bp.c end
+  bp.fit_ramp = ramp
+  bp.fit = { a = a, b = bp.b, c = bp.c, d = d, level_db = 20 * math.log(level, 10), in_shape = in_shape,
+    out_shape = out_shape, pts = pts, span = { bp.a, bp.d }, lo_in = P[bp.iA].g, lo_out = P[bp.iD].g }
   return bp.fit
 end
 

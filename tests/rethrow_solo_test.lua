@@ -1,4 +1,4 @@
--- Re-editing applied throws (throws.lua + sends.apply clear) and solo of one return (sends.solo_send / unsolo).
+-- A throw found for its words only (throws.lua) and solo of one return (sends.solo_send / unsolo).
 -- Runs ONLY in a project whose file name contains "vocalfx test". Temporary tracks, deleted afterwards (one undo
 -- step). Output: Data/ThrowEditor/rethrow_solo_test.txt
 local dir = debug.getinfo(1, "S").source:match("^@?(.*[/\\])tests[/\\]") or ""
@@ -24,38 +24,18 @@ local function val(env, t)
   local _, v = reaper.Envelope_Evaluate(env, t, 48000, 1)
   return reaper.ScaleFromEnvelopeMode(reaper.GetEnvelopeScalingMode(env), v)
 end
-local function apply(d, clear)
-  return S.apply(src, i1, "d1", { { t0 = d.a, t1 = d.c, fade_in = d.b - d.a, fade_out = d.d - d.c, in_shape = d.in_shape,
-    out_shape = d.out_shape, pts = d.pts, clear = clear } }, "pulse", 10 ^ (d.level_db / 20), ramp, "test")
-end
-
--- 1) apply + record + find
-local d = { a = T0, b = T0 + 0.1, c = T0 + 0.6, d = T0 + 2.0, level_db = -3.4, in_shape = 6, out_shape = 5,
-  pts = { { sec = "out", x = 0.3, r = 0.7 } } }
-check(apply(d), "throw applied")
+-- a throw read from the lane: found for its words, not for a word under its tail only, not on another return
+local d = { a = T0, b = T0 + 0.1, c = T0 + 0.6, d = T0 + 2.0, level_db = -3.4, in_shape = 6, out_shape = 5, pts = {},
+  sel = { T0 + 0.2, T0 + 0.4 } }
+check(S.edit(src, i1, nil, S.from_draft(d), ramp, "test"), "throw written")
+Th.link(src, d1, d)
 local env = S.peek_env(src, i1)
-Th.record(src, d1, env, { d })
-local f = Th.find(src, d1, env, T0 + 0.2, T0 + 0.4)
-check(f ~= nil and math.abs(f.d - d.d) < 1e-9 and f.out_shape == 5 and #f.pts == 1 and math.abs(f.pts[1].r - 0.7) < 1e-9,
-  "applied throw found again with its tail, shape and point")
-check(Th.find(src, d1, env, T0 + 1.0, T0 + 1.5) == nil, "a word under the tail only does not load the throw")
-check(Th.find(src, d2, S.peek_env(src, i2), T0, T0 + 1) == nil, "other return: nothing stored")
-
--- 2) re-edit: shorter tail; the old tail must be gone
-local e = Th.copy(f)
-e.d = T0 + 1.0
-check(apply(e, { f.a, f.d }), "edited throw applied (old version cleared first)")
-check(val(env, T0 + 1.5) < 1e-6 and val(env, T0 + 1.9) < 1e-6, "old tail (1.0-2.0 s) is closed after the edit")
-check(val(env, T0 + 0.3) > 0.6, "throw still open in its middle")
-Th.record(src, d1, env, { e })
-local f2 = Th.find(src, d1, env, T0 + 0.2, T0 + 0.4)
-check(f2 ~= nil and math.abs(f2.d - (T0 + 1.0)) < 1e-9, "edited version is the one found now")
-
--- 3) removed in REAPER -> stale -> dropped
-S.apply(src, i1, "d1", { { t0 = T0, t1 = T0 + 1.0 } }, "remove", 1, ramp, "test remove")
-check(Th.find(src, d1, env, T0 + 0.2, T0 + 0.4) == nil, "after Remove the stored throw is no longer offered")
-Th.record(src, d1, env, {})
-check(Th.find(src, d1, env, T0 + 0.2, T0 + 0.4) == nil, "removed throw stays history only (kept for Undo, not offered)")
+local f = Th.find(src, d1, env, T0 + 0.2, T0 + 0.4, ramp)
+check(f ~= nil and math.abs(f.d - d.d) < 1e-9 and f.out_shape == 5 and f.in_shape == 6,
+  "found again with its tail and shapes")
+check(Th.find(src, d1, env, T0 + 1.0, T0 + 1.5, ramp) == nil, "a word under the tail only does not load the throw")
+check(Th.find(src, d2, S.peek_env(src, i2), T0, T0 + 1, ramp) == nil, "other return: nothing there")
+check(val(env, T0 + 0.3) > 0.6, "throw open in its middle")
 
 -- 4) solo / unsolo (send 3 was muted by the user before)
 reaper.SetTrackSendInfo_Value(src, 0, i3, "B_MUTE", 1)

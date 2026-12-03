@@ -27,7 +27,7 @@ local T0 = reaper.GetProjectLength(0) + 60
 local ramp = 0.0005
 
 -- an existing throw on send 1 (a real apply, one undo step)
-S.apply(src, i1, "d1", { { t0 = T0, t1 = T0 + 0.5 } }, "pulse", 0.5, ramp, "test throw")
+S.edit(src, i1, nil, { t0 = T0, t1 = T0 + 0.5, gain = 0.5, fade_in = 0, fade_out = 0 }, ramp, "test throw")
 local env1 = S.peek_env(src, i1)
 local before = chunk(env1)
 local undo_before = reaper.Undo_CanUndo2(0)
@@ -46,7 +46,7 @@ check(chunk(env1) == before, "stop: envelope exactly as before the preview")
 
 -- 2) re-editing preview (d.applied): the old version is hidden while previewing, back after stop
 local e = { a = T0, b = T0, c = T0 + 0.3, d = T0 + 0.3, level_db = -20, in_shape = 1, out_shape = 0, pts = {},
-  applied = { a = T0, d = T0 + 0.5 } }
+  applied = { a = T0 - ramp, d = T0 + 0.5 + ramp } } -- its first / last point
 Pv.update(src, i1, d1, e, ramp, Pv.key(e, ramp, i1), 0)
 check(val(env1, T0 + 0.4) < 1e-6 and math.abs(val(env1, T0 + 0.1) - 0.1) < 1e-3, "edited preview replaces the old version")
 Pv.stop()

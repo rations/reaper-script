@@ -172,7 +172,34 @@ function M.base(sec, in_shape, out_shape, level, mode, lo)
   return function() return 1 end
 end
 
--- The user's points in one section, sorted by x. pts = { {sec=, x=0..1, r=gain fraction of the level}, ... }
+-- A user point's height r: where it sits between the section's baseline (lo, gain) and the throw level, in the
+-- lane's own scale (0 = on the baseline, 1 = at the level), as the shapes are stretched (in_env_scale). So a point
+-- keeps its place between the baseline and the top when the level changes, and never ends up below the baseline.
+local function node_span(level, mode, lo)
+  local rtop = reaper.ScaleToEnvelopeMode(mode, level)
+  local rlo = reaper.ScaleToEnvelopeMode(mode, lo or 0)
+  if math.abs(rtop - rlo) < 1e-9 then rlo = 0 end
+  return rlo, rtop
+end
+-- gain of a point of height r
+function M.node_gain(r, level, mode, lo)
+  local rlo, rtop = node_span(level, mode, lo)
+  return reaper.ScaleFromEnvelopeMode(mode, rlo + r * (rtop - rlo))
+end
+-- height r of a point at gain g
+function M.node_r(g, level, mode, lo)
+  local rlo, rtop = node_span(level, mode, lo)
+  if math.abs(rtop - rlo) < 1e-12 then return 0 end
+  return (reaper.ScaleToEnvelopeMode(mode, g) - rlo) / (rtop - rlo)
+end
+-- the baseline a section's points are measured from: "in" starts from lo_in, "out" returns to lo_out, the hold sits
+-- above the lower of the two
+function M.section_lo(sec, lo_in, lo_out)
+  if sec == "in" then return lo_in or 0 elseif sec == "out" then return lo_out or 0 end
+  return math.min(lo_in or 0, lo_out or 0)
+end
+
+-- The user's points in one section, sorted by x. pts = { {sec=, x=0..1, r=height (see node_gain)}, ... }
 function M.nodes(pts, sec)
   local out = {}
   for _, q in ipairs(pts or {}) do if q.sec == sec then out[#out + 1] = q end end
@@ -183,13 +210,13 @@ end
 -- Curve of a section through the user's points. Between two neighbouring points the base curve's own piece is
 -- stretched to meet them, so a point added on the line changes nothing, and moving it bends the curve around it
 -- while keeping the chosen shape (all base curves are monotonic; a flat piece falls back to a straight line).
--- With level (throw gain) and mode (envelope scaling) given, the stretch is done in the envelope's own scale, as
--- the shapes are (see base): a piece of a straight shape (Type 1, the hold) between two points is then a straight
--- line in REAPER's envelope lane, like a segment between two points there. Without them, in gain.
-function M.curve(base, nodes, level, mode)
+-- The stretch is done in the envelope's own scale, as the shapes are (see base): a piece of a straight shape
+-- (Type 1, the hold) between two points is a straight line in REAPER's envelope lane, like a segment between two
+-- points there. level = throw gain, mode = envelope scaling, lo = the section's baseline (section_lo).
+function M.curve(base, nodes, level, mode, lo)
   if not nodes or #nodes == 0 then return base end
   local xs, rs = { 0 }, { base(0) }
-  for _, q in ipairs(nodes) do xs[#xs + 1] = q.x rs[#rs + 1] = q.r end
+  for _, q in ipairs(nodes) do xs[#xs + 1] = q.x rs[#rs + 1] = M.node_gain(q.r, level, mode, lo) / level end
   xs[#xs + 1] = 1 rs[#rs + 1] = base(1)
   local lane = level and level > 0 and mode
   local function to(r) if lane then return reaper.ScaleToEnvelopeMode(mode, r * level) end return r end

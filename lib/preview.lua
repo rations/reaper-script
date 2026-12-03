@@ -10,7 +10,7 @@
 local S = require("sends")
 
 local M = {}
-local cur = nil -- { src, idx, dest, env, orig, wrote, key, t, checked, span, keep }
+local cur = nil -- { src, idx, dest, env, orig, wrote, key, t, checked, span }
 local CHECK_EVERY = 0.5
 
 local function chunk(env)
@@ -41,11 +41,10 @@ function M.stop()
 end
 
 --[[ Preview draft d (wave.lua draft: a, b, c, d, level_db, in_shape, out_shape, pts, applied) on send `idx` of
-  src (return track `dest`). `key` identifies the draft's current state; the envelope is rewritten only when it
-  changes, and at most every `min_interval` seconds (while dragging).
-  get_keep(env) (optional) = the other throws on this return in the envelope (as for sends.apply's keep): asked
-  once when a preview starts, while the envelope is still untouched, and kept whole while previewing. ]]
-function M.update(src, idx, dest, d, ramp, key, min_interval, get_keep)
+  src (return track `dest`), written as sends.edit will write it (sends.replace: only the throw's own points change).
+  `key` identifies the draft's current state; the envelope is rewritten only when it changes, and at most every
+  `min_interval` seconds (while dragging). ]]
+function M.update(src, idx, dest, d, ramp, key, min_interval)
   local now = reaper.time_precise()
   if cur and (cur.src ~= src or cur.dest ~= dest) then M.stop() end
   if cur and now - cur.checked > CHECK_EVERY then
@@ -59,15 +58,10 @@ function M.update(src, idx, dest, d, ramp, key, min_interval, get_keep)
   if cur then
     if untouched() then reaper.SetEnvelopeStateChunk(cur.env, cur.orig, false) else cur = nil end
   end
-  if not cur then
-    cur = { src = src, idx = idx, dest = dest, orig = chunk(raw) }
-    cur.keep = get_keep and get_keep(raw) or {}
-  end
+  if not cur then cur = { src = src, idx = idx, dest = dest, orig = chunk(raw) } end
   local env = S.get_env(src, idx) -- activates the envelope if needed (undone by stop, which restores the chunk)
   cur.env = env
-  S.render(env, d.applied and { { d.applied.a - ramp, d.applied.d + ramp } } or {},
-    { { t0 = d.a, t1 = d.c, gain = 10 ^ (d.level_db / 20), fade_in = d.b - d.a, fade_out = d.d - d.c,
-      in_shape = d.in_shape, out_shape = d.out_shape, pts = d.pts } }, cur.keep, ramp)
+  S.replace(env, d.applied and { d.applied.a, d.applied.d } or nil, S.from_draft(d), ramp)
   cur.span = { S.edges(d.a, d.c, ramp, d.b - d.a, d.d - d.c) }
   reaper.PreventUIRefresh(-1)
   reaper.TrackList_AdjustWindows(false)
