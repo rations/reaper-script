@@ -146,32 +146,73 @@ local function value_at(env, t)
   return v
 end
 
---[[ Write one throw: send level `gain` from t0 to t1, closed (0) before and after.
-  fade_in:  seconds to rise from 0 to `gain`, starting at t0 (0 = a `ramp`-long edge just before t0).
-  fade_out: seconds to fall from `gain` to 0, starting at t1 (0 = a `ramp`-long edge just after t1).
+-- First and last point time of a throw written by write_pulse (t0..t1 open, fade lengths in seconds).
+function M.edges(t0, t1, ramp, fade_in, fade_out)
+  local a = (fade_in and fade_in > 0) and t0 or (t0 - ramp)
+  local b = (fade_out and fade_out > 0) and (t1 + fade_out) or (t1 + ramp)
+  return a, b
+end
+
+--[[ The send's baseline around a throw whose points run from a to b: the envelope's level (gain) just before a and
+  just after b, which is what write_pulse starts from and returns to. `own` = spans { {s, e}, ... } of the envelope
+  that belong to the throw being edited (the version already written, a live preview): a time inside one of them
+  is moved out past its edge first, so the throw's own points are not read as the baseline. ]]
+function M.levels_around(env, a, b, own)
+  if not env then return 0, 0 end
+  local mode = reaper.GetEnvelopeScalingMode(env)
+  local function outside(t, dir)
+    for _ = 1, 8 do
+      local moved = false
+      for _, sp in ipairs(own or {}) do
+        if t >= sp[1] - EPS and t <= sp[2] + EPS then
+          t = (dir < 0) and (sp[1] - 2 * EPS) or (sp[2] + 2 * EPS)
+          moved = true
+        end
+      end
+      if not moved then break end
+    end
+    return t
+  end
+  return reaper.ScaleFromEnvelopeMode(mode, value_at(env, outside(a - EPS, -1))),
+    reaper.ScaleFromEnvelopeMode(mode, value_at(env, outside(b + EPS, 1)))
+end
+
+--[[ Write one throw: send level `gain` from t0 to t1. Before and after it the envelope keeps the level it had there
+  (the send's baseline: a bed of effect under the whole track, or closed = 0): the throw rises from the level just
+  before its first point and falls back to the level just after its last point, and nothing outside is changed.
+  fade_in:  seconds to rise from the baseline to `gain`, starting at t0 (0 = a `ramp`-long edge just before t0).
+  fade_out: seconds to fall from `gain` to the baseline, starting at t1 (0 = a `ramp`-long edge just after t1).
   in_shape:  REAPER fade type 1..7 for the rise (default 1, linear); see fades.lua.
-  out_shape: REAPER fade type 1..7 for the tail, or 0 (default) = natural tail: even in dB, gain -> gain - 40 dB
-             over 4 linear points, then 0.
+  out_shape: REAPER fade type 1..7 for the tail, or 0 (default) = natural tail: what is above the baseline falls
+             evenly in dB, -40 dB over 4 linear points, then the baseline.
   The shapes apply to the envelope's own value (fades.base), so REAPER's envelope lane shows the shape pictures'
-  curves. Shaped fades are written as short linear segments (point shape 0, as in a hand-drawn reference pulse),
-  each point at gain * curve(x). REAPER interpolates straight lines in fader units, so fades.inner_points places points where
-  needed to stay within 0.1 dB of the curve (checked by tests/fade_write_test.lua).
+  curves (from the baseline to the throw level). Shaped fades are written as short linear segments (point shape 0,
+  as in a hand-drawn reference pulse), each point at gain * curve(x). REAPER interpolates straight lines in fader
+  units, so fades.inner_points places points where needed to stay within 0.1 dB of the curve (checked by
+  tests/fade_write_test.lua).
   pts: optional user points { {sec="in"|"hold"|"out", x=0..1 across that section, r=gain fraction}, ... };
        the curve passes through them (fades.curve). Without points in a section it is written as before.
-  Overlapping or touching throws merge: if the envelope is already open just before the start (or just after
-  the end), no closing point (and no fade or points on that side) is written. ]]
+  A throw written over (part of) another one starts from / returns to that throw's level where they meet.
+  With a baseline of 0 (send closed) the points are exactly those written before baselines were kept.
+  Returns the baseline gains before and after (lo_in, lo_out). ]]
 function M.write_pulse(env, t0, t1, gain, ramp, fade_in, fade_out, in_shape, out_shape, pts)
   fade_in, fade_out = fade_in or 0, fade_out or 0
   in_shape, out_shape = in_shape or 1, out_shape or Fd.NATURAL
   local mode = reaper.GetEnvelopeScalingMode(env)
   local function raw(g) return reaper.ScaleToEnvelopeMode(mode, g) end
   local function pt(t, g) reaper.InsertEnvelopePoint(env, t, raw(g), 0, 0, false, true) end
+  local a, b = M.edges(t0, t1, ramp, fade_in, fade_out)      -- first and last point (on the baseline)
+  local top0 = (fade_in > 0) and (t0 + fade_in) or t0       -- fully open from here
+  if top0 > t1 then top0 = t1 end
+  -- the baseline on each side, read before anything is deleted
+  local lo_in, lo_out = M.levels_around(env, a, b)
+  local LO = { ["in"] = lo_in, out = lo_out, hold = 0 }
   -- Points between the ends of a section (start time ts, length len): the user's points, plus inner points so
   -- each piece between them follows its curve within 0.1 dB.
   local function section(sec, ts, len)
     local nodes = Fd.nodes(pts, sec)
     if sec == "hold" and #nodes == 0 then return end
-    local f = Fd.curve(Fd.base(sec, in_shape, out_shape, gain, mode), nodes)
+    local f = Fd.curve(Fd.base(sec, in_shape, out_shape, gain, mode, LO[sec]), nodes)
     local xs = { 0 }
     for _, q in ipairs(nodes) do xs[#xs + 1] = q.x end
     xs[#xs + 1] = 1
@@ -179,70 +220,56 @@ function M.write_pulse(env, t0, t1, gain, ramp, fade_in, fade_out, in_shape, out
       local x0, x1 = xs[i], xs[i + 1]
       if x1 > x0 then
         local piece = function(u) return f(x0 + (x1 - x0) * u) end
-        for _, q in ipairs(Fd.inner_points(piece, gain, mode, len * (x1 - x0))) do
+        for _, q in ipairs(Fd.inner_points(piece, gain, mode, len * (x1 - x0), LO[sec])) do
           pt(ts + len * (x0 + (x1 - x0) * q[1]), q[2])
         end
       end
       if i < #xs - 1 then pt(ts + len * x1, gain * f(x1)) end
     end
   end
-  local z = raw(0)
-  local a = (fade_in > 0) and t0 or (t0 - ramp)           -- first point (closed)
-  local top0 = (fade_in > 0) and (t0 + fade_in) or t0      -- fully open from here
-  if top0 > t1 then top0 = t1 end
-  local b = (fade_out > 0) and (t1 + fade_out) or (t1 + ramp) -- last point (closed)
-  local open_before = value_at(env, a - EPS) > z + 1e-9
-  local open_after = value_at(env, b + EPS) > z + 1e-9
   reaper.DeleteEnvelopePointRange(env, a - EPS, b + EPS)
-  if reaper.CountEnvelopePoints(env) == 0 then reaper.InsertEnvelopePoint(env, 0, z, 0, 0, false, true) end
-  if not open_before then
-    pt(a, 0)
-    if top0 > a and fade_in > 0 then section("in", a, top0 - a) end
-  end
+  if reaper.CountEnvelopePoints(env) == 0 then reaper.InsertEnvelopePoint(env, 0, raw(lo_in), 0, 0, false, true) end
+  pt(a, lo_in)
+  if top0 > a and fade_in > 0 then section("in", a, top0 - a) end
   pt(top0, gain)
   if t1 > top0 then section("hold", top0, t1 - top0) end
   pt(t1, gain)
-  if fade_out > 0 and not open_after then
+  if fade_out > 0 then
     if out_shape == Fd.NATURAL and #Fd.nodes(pts, "out") == 0 then
-      -- exactly as before: 4 straight segments
+      -- 4 straight segments
       for k = 1, Fd.TAIL_STEPS - 1 do
-        pt(t1 + fade_out * k / Fd.TAIL_STEPS, gain * Fd.fade_out(Fd.NATURAL, k / Fd.TAIL_STEPS))
+        pt(t1 + fade_out * k / Fd.TAIL_STEPS, Fd.natural_point(gain, k, lo_out))
       end
     else
       section("out", t1, fade_out)
     end
   end
-  if not open_after then pt(b, 0) end
+  pt(b, lo_out)
   reaper.Envelope_SortPoints(env)
+  return lo_in, lo_out
 end
 
--- Close the send between t0 and t1 (removes pulses there; a pulse that crosses the edge is cut cleanly).
+--[[ Take the throws out between t0 and t1 (and `ramp` around them): the send goes back to the level around them.
+  The points there are deleted and the envelope's level just outside is kept on both sides. If the two sides differ
+  (the span cuts through a throw, or the baseline changes under it), it drops straight to the lower one at t0 / t1:
+  a throw crossing the edge is cut cleanly. With the send closed around the throws (baseline 0) this is exactly
+  what it was before baselines were kept. ]]
 function M.remove_range(env, t0, t1, ramp)
   local mode = reaper.GetEnvelopeScalingMode(env)
   local z = reaper.ScaleToEnvelopeMode(mode, 0)
   local before = value_at(env, t0 - ramp - EPS)
   local after = value_at(env, t1 + ramp + EPS)
+  local lo = math.min(before, after)
   reaper.DeleteEnvelopePointRange(env, t0 - ramp - EPS, t1 + ramp + EPS)
   if before > z + 1e-9 then
     reaper.InsertEnvelopePoint(env, t0 - ramp, before, 0, 0, false, true)
-    reaper.InsertEnvelopePoint(env, t0, z, 0, 0, false, true)
+    if before > lo + 1e-9 then reaper.InsertEnvelopePoint(env, t0, lo, 0, 0, false, true) end
   end
   if after > z + 1e-9 then
-    reaper.InsertEnvelopePoint(env, t1, z, 0, 0, false, true)
+    if after > lo + 1e-9 then reaper.InsertEnvelopePoint(env, t1, lo, 0, 0, false, true) end
     reaper.InsertEnvelopePoint(env, t1 + ramp, after, 0, 0, false, true)
   end
   reaper.Envelope_SortPoints(env)
-end
-
--- Is the send open anywhere in [t0, t1]? (Used to highlight words that already have a pulse.)
-function M.is_open(env, t0, t1)
-  local mode = reaper.GetEnvelopeScalingMode(env)
-  local z = reaper.ScaleToEnvelopeMode(mode, 0)
-  local n = 4
-  for k = 0, n do
-    if value_at(env, t0 + (t1 - t0) * k / n) > z + 1e-9 then return true end
-  end
-  return false
 end
 
 -- Existing envelope for highlighting only (never activates anything).

@@ -10,7 +10,7 @@
 local S = require("sends")
 
 local M = {}
-local cur = nil -- { src, idx, dest, env, orig, wrote, key, t, checked }
+local cur = nil -- { src, idx, dest, env, orig, wrote, key, t, checked, span }
 local CHECK_EVERY = 0.5
 
 local function chunk(env)
@@ -23,6 +23,9 @@ local function untouched()
 end
 
 function M.active() return cur ~= nil end
+
+-- The part of the envelope the preview wrote now ({first point, last point} in project time), or nil.
+function M.span() return cur and cur.span or nil end
 
 -- Take the preview away: the envelope goes back to how it was before the preview started.
 function M.stop()
@@ -59,6 +62,7 @@ function M.update(src, idx, dest, d, ramp, key, min_interval)
   cur.env = env
   if d.applied then S.remove_range(env, d.applied.a, d.applied.d, ramp) end
   S.write_pulse(env, d.a, d.c, 10 ^ (d.level_db / 20), ramp, d.b - d.a, d.d - d.c, d.in_shape, d.out_shape, d.pts)
+  cur.span = { S.edges(d.a, d.c, ramp, d.b - d.a, d.d - d.c) }
   reaper.PreventUIRefresh(-1)
   reaper.TrackList_AdjustWindows(false)
   reaper.UpdateArrange()

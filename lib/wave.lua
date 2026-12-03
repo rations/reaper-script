@@ -3,7 +3,11 @@
 --
 --   level  ────────●━━━━━━━━━━━━━━━━━━━●╲
 --                 ╱ B (fully open)     C ╲  (fade-in and tail shapes: fades.lua)
---   0  ──────────● A (start)              ●D (end)
+--   base ────────● A (start)              ●D (end) ──── base
+--
+-- "base" is the send's level around the throw (d.lo_in before it, d.lo_out after it, set by the caller from the
+-- envelope): 0 when the send is closed, or the bed of effect the user keeps under the whole track. The throw
+-- starts from it and goes back to it; sends.write_pulse writes the same.
 --
 -- Drag A/B/C/D to shape the throw, drag the top line up/down for the level, or drag on an empty part of the
 -- waveform to draw a new throw from where you press to where you release.
@@ -69,23 +73,27 @@ end
 M.bounds = bounds
 
 -- Build the draft's section curves (shapes and user points d.pts, as sends.write_pulse writes them;
--- d.in_shape / d.out_shape as in fades.lua; d.mode = the send envelope's scaling mode, needed for the natural tail).
+-- d.in_shape / d.out_shape as in fades.lua; d.mode = the send envelope's scaling mode, needed for the natural tail;
+-- d.lo_in / d.lo_out = the baseline before / after the throw, gain, default 0).
 function M.prepare(d)
   local g = 10 ^ (d.level_db / 20)
+  local lo = { ["in"] = d.lo_in or 0, hold = 0, out = d.lo_out or 0 }
   d.fn = {}
   for _, sec in ipairs({ "in", "hold", "out" }) do
-    d.fn[sec] = Fd.curve(Fd.base(sec, d.in_shape or 1, d.out_shape or Fd.NATURAL, g, d.mode or 1), Fd.nodes(d.pts, sec))
+    d.fn[sec] = Fd.curve(Fd.base(sec, d.in_shape or 1, d.out_shape or Fd.NATURAL, g, d.mode or 1, lo[sec]),
+      Fd.nodes(d.pts, sec))
   end
 end
 
--- The draft throw's gain at time t.
+-- The draft throw's gain at time t (the baseline before A and after D).
 function M.draft_gain(d, t)
   local g = 10 ^ (d.level_db / 20)
-  if t < d.a or t > d.d then return 0 end
+  if t < d.a then return d.lo_in or 0 end
+  if t > d.d then return d.lo_out or 0 end
   if not d.fn then M.prepare(d) end
   if t < d.b then return (d.b > d.a) and g * d.fn["in"]((t - d.a) / (d.b - d.a)) or g end
   if t <= d.c then return (d.c > d.b) and g * d.fn.hold((t - d.b) / (d.c - d.b)) or g end
-  if d.d <= d.c then return 0 end
+  if d.d <= d.c then return d.lo_out or 0 end
   return g * d.fn.out((t - d.c) / (d.d - d.c))
 end
 
@@ -333,7 +341,7 @@ function M.draw(p)
     M.prepare(d)
     local hidden = p.draft_hidden and M.dragging ~= "new" -- not in the envelope (yet): nothing to show or grab
     local gtop = 10 ^ (d.level_db / 20)
-    local hs = hidden and {} or { a = { d.a, 0 }, b = { d.b, gtop }, c = { d.c, gtop }, d = { d.d, 0 } }
+    local hs = hidden and {} or { a = { d.a, d.lo_in or 0 }, b = { d.b, gtop }, c = { d.c, gtop }, d = { d.d, d.lo_out or 0 } }
     if not hidden then
       local px, py
       for c = 0, cols do

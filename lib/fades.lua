@@ -82,26 +82,36 @@ local function lerp_gain(mode, g0, g1, u)
   return reaper.ScaleFromEnvelopeMode(mode, r0 + (r1 - r0) * u)
 end
 
--- What the natural tail actually plays (its 4 straight segments in the envelope's scale), level = throw gain.
-function M.natural_gain(level, x, mode)
+-- Gain of the natural tail's point k (0..TAIL_STEPS) for a throw at `level` over a baseline `lo` (gain, default 0):
+-- what is above the baseline falls evenly in dB (-TAIL_DB over the tail), then the tail ends on the baseline.
+function M.natural_point(level, k, lo)
+  lo = lo or 0
+  if k >= M.TAIL_STEPS then return lo end
+  return lo + (level - lo) * 10 ^ (-(M.TAIL_DB * k / M.TAIL_STEPS) / 20)
+end
+
+-- What the natural tail actually plays (its 4 straight segments in the envelope's scale), level = throw gain,
+-- lo = the level it falls back to (the envelope's level after the throw; default 0 = closed).
+function M.natural_gain(level, x, mode, lo)
   local s = clamp01(x) * M.TAIL_STEPS
   local k = math.floor(s)
-  if k >= M.TAIL_STEPS then return 0 end
-  local function at(i) if i >= M.TAIL_STEPS then return 0 end return level * 10 ^ (-(M.TAIL_DB * i / M.TAIL_STEPS) / 20) end
-  return lerp_gain(mode or 0, at(k), at(k + 1), s - k)
+  if k >= M.TAIL_STEPS then return lo or 0 end
+  return lerp_gain(mode or 0, M.natural_point(level, k, lo), M.natural_point(level, k + 1, lo), s - k)
 end
 
 -- Points to write for a shaped fade so that REAPER's straight lines stay within TOL_DB of the curve.
 -- f(x) = gain fraction at x (0..1), level = throw gain, len = fade length in seconds (limits the smallest step).
 -- Returns the inner points { {x, gain}, ... } in order (the caller writes the x = 0 and x = 1 points).
+-- lo = the baseline the section starts from / returns to (gain, optional; see M.base).
 -- Below -60 dB under the throw level (QUIET) the check is on level instead of dB.
 -- The lane (the envelope's own value, as REAPER draws it) also stays within TOL_LANE of the throw level's height,
 -- so the envelope lane shows the shape picture's curve.
 M.TOL_DB, M.QUIET, M.MIN_STEP, M.TOL_LANE = 0.1, 0.001, 0.0002, 0.004
-function M.inner_points(f, level, mode, len)
+function M.inner_points(f, level, mode, len, lo)
   local pts = {}
   local function db(g) return 20 * math.log(math.max(g, 1e-12), 10) end
-  local rtop = reaper.ScaleToEnvelopeMode(mode, level)
+  -- height the lane tolerance is measured against: the throw level, or the baseline `lo` if that is higher
+  local rtop = math.max(reaper.ScaleToEnvelopeMode(mode, level), reaper.ScaleToEnvelopeMode(mode, lo or 0))
   local function ok(x0, x1)
     local g0, g1 = level * f(x0), level * f(x1)
     local r0, r1 = reaper.ScaleToEnvelopeMode(mode, g0), reaper.ScaleToEnvelopeMode(mode, g1)
@@ -139,20 +149,25 @@ end
 -- A throw has three sections: "in" (fade-in, A->B), "hold" (B->C, flat at the level) and "out" (tail, C->D).
 -- Base curve of a section, as a gain fraction of the throw level at x (0..1 across the section).
 -- level/mode are needed for the natural tail, whose real curve depends on the envelope's scaling.
+-- lo = the envelope's level (gain) the section starts from ("in") or returns to ("out"): the send's baseline
+-- around the throw. Default 0 (closed); with 0 every curve is exactly what it was before baselines.
 -- The 7 shapes are applied to the envelope's own value (its scale, as REAPER's envelope lane and the throw editor
 -- draw it: fader scaling for send volume), not to gain: the envelope then has the shape shown in the shape
--- pictures (Type 1 is a straight line in the lane). The natural tail is defined in dB and stays as it is.
-local function in_env_scale(g, level, mode)
+-- pictures (Type 1 is a straight line in the lane), stretched from the baseline to the throw level. The natural
+-- tail is defined in dB (natural_point) and stays as it is.
+local function in_env_scale(g, level, mode, lo)
   local rtop = reaper.ScaleToEnvelopeMode(mode or 1, level or 1)
   if not level or level <= 0 or rtop <= 0 then return g end
-  return function(x) return reaper.ScaleFromEnvelopeMode(mode or 1, g(x) * rtop) / level end
+  local rlo = (lo and lo > 0) and reaper.ScaleToEnvelopeMode(mode or 1, lo) or 0
+  if rlo == 0 then return function(x) return reaper.ScaleFromEnvelopeMode(mode or 1, g(x) * rtop) / level end end
+  return function(x) return reaper.ScaleFromEnvelopeMode(mode or 1, rlo + g(x) * (rtop - rlo)) / level end
 end
 
-function M.base(sec, in_shape, out_shape, level, mode)
-  if sec == "in" then return in_env_scale(function(x) return M.fade_in(in_shape, x) end, level, mode) end
+function M.base(sec, in_shape, out_shape, level, mode, lo)
+  if sec == "in" then return in_env_scale(function(x) return M.fade_in(in_shape, x) end, level, mode, lo) end
   if sec == "out" then
-    if out_shape == M.NATURAL then return function(x) return M.natural_gain(level, x, mode) / level end end
-    return in_env_scale(function(x) return M.fade_out(out_shape, x) end, level, mode)
+    if out_shape == M.NATURAL then return function(x) return M.natural_gain(level, x, mode, lo) / level end end
+    return in_env_scale(function(x) return M.fade_out(out_shape, x) end, level, mode, lo)
   end
   return function() return 1 end
 end

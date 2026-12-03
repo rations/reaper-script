@@ -29,7 +29,7 @@ local st = {
   msg = "",
   sends = {},
   wet = {},             -- dest track -> wet problems
-  pulsed = {},          -- word index -> list of return labels that are open during the word
+  pulsed = {},          -- word index -> list of return labels with a throw during the word
   state_count = -1,
   last_refresh = 0,
   show_settings = false,
@@ -112,10 +112,16 @@ local function refresh(force)
     st.wet[s.dest] = S.wet_problems(s.dest)
     local env = S.peek_env(st.src, s.idx)
     if env then
+      -- words under a throw (fade-in to the end of its tail) that is in the envelope now. Taken from the throw
+      -- records, not from the level: with a baseline of effect under the whole track the send is never closed.
+      local throws = Th.list(st.src, s.dest, env, -math.huge, math.huge)
       for i, w in ipairs(st.words) do
-        if S.is_open(env, w.t0, w.t1 + 0.001) then
-          st.pulsed[i] = st.pulsed[i] or {}
-          table.insert(st.pulsed[i], s.label)
+        for _, r in ipairs(throws) do
+          if r.a <= w.t1 + 0.001 and r.d >= w.t0 then
+            st.pulsed[i] = st.pulsed[i] or {}
+            table.insert(st.pulsed[i], s.label)
+            break
+          end
         end
       end
     end
@@ -187,7 +193,8 @@ local function throw_for(sp)
     in_shape = st.cfg.fade_in_shape, out_shape = st.cfg.fade_out_shape }
 end
 
--- Remove: the send is closed over each target span, its hold and tail (as the defaults give them).
+-- Remove: the throws over each target span, its hold and tail (as the defaults give them) are taken out; the send
+-- goes back to its level around them (sends.remove_range).
 local function do_remove(s)
   Pv.stop() -- a live preview is taken away before writing for real
   local spans, kind = target_spans()
@@ -216,7 +223,8 @@ local function do_remove(s)
 end
 
 -- "Undo all": back to a clean slate on this source track. Every throw Throw Editor wrote on its returns is cleared
--- (the sends are closed again, as before the first throw), as one undo step, after a confirmation.
+-- (the sends go back to their level around the throws, as before the first throw), as one undo step, after a
+-- confirmation.
 -- The word list and other tracks are not touched; the throw records stay, so Cmd+Z brings the throws back into
 -- the throw editor too.
 local function undo_all()
@@ -425,7 +433,7 @@ local function draw_words()
     end
     if ImGui.IsItemHovered(ctx) and not st.rdrag and not ImGui.IsPopupOpen(ctx, "wordmenu") then
       local tip = string.format("%s – %s", fmt_time(w.t0), fmt_time(w.t1))
-      if pulsed then tip = tip .. "\nSend open on: " .. table.concat(pulsed, ", ") end
+      if pulsed then tip = tip .. "\nThrow on: " .. table.concat(pulsed, ", ") end
       ImGui.SetTooltip(ctx, tip .. "\nRight-click: Remove\n(hold the right button and sweep to take neighbouring words)")
     end
   end
@@ -933,8 +941,9 @@ local function commit(d, s)
   refresh(true)
 end
 
--- Delete one throw (right-click > Delete throw in the throw editor): the send is closed over its whole span A..D
--- (as it is in the envelope), one undo step. r = the draft being edited or another throw on the return.
+-- Delete one throw (right-click > Delete throw in the throw editor): its whole span A..D (as it is in the envelope)
+-- is taken out, back to the send's level around it, one undo step. r = the draft being edited or another throw on
+-- the return.
 local function delete_throw(r, s)
   Pv.stop()
   local a, d = r.a, r.d
@@ -1092,6 +1101,16 @@ local function draw_wave_panel()
   -- the send envelope's scaling (read only; the envelope is not activated here)
   local senv = s and reaper.GetTrackSendInfo_Value(st.src, 0, s.idx, "P_ENV:<VOLENV")
   if d then d.mode = (senv and reaper.ValidatePtr2(0, senv, "TrackEnvelope*")) and reaper.GetEnvelopeScalingMode(senv) or 1 end
+  -- the send's level around the draft (its baseline), as writing it would find it: the version of this throw that
+  -- is in the envelope (d.applied) and a live preview of it are skipped over, so they are not taken for the baseline
+  if d then
+    local ramp = st.cfg.ramp_ms / 1000
+    local own = {}
+    if d.applied then own[#own + 1] = { d.applied.a - ramp, d.applied.d + ramp } end
+    if Pv.span() then own[#own + 1] = Pv.span() end
+    local ea, eb = S.edges(d.a, d.c, ramp, d.b - d.a, d.d - d.c)
+    d.lo_in, d.lo_out = S.levels_around(env, ea, eb, own)
+  end
   -- Auto-scroll (page jumps), not while something is being dragged:
   --  * playback: when the play line leaves the page it was on (runs off the right edge, loops or jumps back), or
   --    playback starts outside the view. A word clicked elsewhere during playback stays in view until then.
