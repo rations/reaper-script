@@ -13,8 +13,14 @@
 -- it is then recorded again, and the fingerprints it had are kept so that it is still found after Undo.
 -- Values are compared as gain with a tolerance: restoring an envelope from its state chunk (live preview) rounds
 -- times and gains to 8 decimals (seen on REAPER 7.61), which must not count as a change.
+-- Changed in REAPER: when the user moves a throw's points in the envelope lane, or the baseline under it, after it
+-- was written, its fingerprint no longer matches. The throw is then read back from the envelope (readback.lua):
+-- a bump in the envelope over a recorded throw that is no longer there as written, and not inside a throw that is,
+-- counts as that throw (its words / time selection), with the shape the envelope has now. Bumps where Throw Editor
+-- never wrote a throw (the user's own rides of the baseline) are not throws.
 
 local json = require("json")
+local Rb = require("readback")
 
 local M = {}
 local EXT = "VocalFX" -- storage name in projects (kept from the script's first name, so saved data loads)
@@ -132,39 +138,105 @@ function M.record(src, dest, env, throws)
   save(src, dest, list)
 end
 
+local function same_sel(x, y)
+  return x and y and math.abs(x[1] - y[1]) < 1e-6 and math.abs(x[2] - y[2]) < 1e-6
+end
+
+-- The throws in the envelope now that want(r) accepts (r = a record, or a bump {a, b, c, d}), oldest first:
+-- { {rec=, i= (record's index: age)}, ... }. Records still in the envelope as written, then throws read back from
+-- the envelope where a recorded throw was changed in REAPER (see the top of this file).
+local function current(src, dest, env, want)
+  local list = load(src, dest)
+  local memo = {}
+  local function live(i)
+    if memo[i] == nil then memo[i] = in_envelope(env, list[i]) end
+    return memo[i]
+  end
+  local out = {}
+  for i, r in ipairs(list) do
+    if want(r) and live(i) then out[#out + 1] = { rec = r, i = i } end
+  end
+  local used = {}
+  for _, b in ipairs(Rb.bumps(env)) do
+    if want(b) then
+      local owned = false -- the bump is (inside) a throw that is in the envelope as written
+      for i, r in ipairs(list) do
+        if b.peak >= r.a - 1e-6 and b.peak <= r.c + 1e-6 and live(i) then owned = true break end
+      end
+      if not owned then
+        -- the newest record whose open part (A to C) overlaps the bump's, that is not in the envelope as written
+        -- and whose words have no throw in the envelope as written
+        for i = #list, 1, -1 do
+          local r = list[i]
+          if not used[i] and r.a < b.c and r.c > b.a and not live(i) then
+            local taken = false
+            if r.sel then
+              for j, x in ipairs(list) do
+                if (used[j] or live(j)) and same_sel(x.sel, r.sel) then taken = true break end
+              end
+            end
+            if not taken then
+              local t = Rb.throw(env, b)
+              if t then
+                used[i] = true
+                local rec = copy(t)
+                rec.sel = r.sel and { r.sel[1], r.sel[2] } or nil
+                rec.read_back = true
+                out[#out + 1] = { rec = rec, i = i }
+              end
+              break
+            end
+          end
+        end
+      end
+    end
+  end
+  table.sort(out, function(x, y) return x.i < y.i end)
+  return out
+end
+
 -- The throw for target t0..t1 that is in the envelope now, as an editable copy, or nil:
 -- one made for exactly this target first, else the one whose open part (A to C, not the tail) overlaps it most.
 -- Newer records win ties. (A tail running over the next word does not claim that word.)
+-- A throw read back from the envelope (moved in REAPER) is found the same way; it has `read_back` = true.
 function M.find(src, dest, env, t0, t1)
   if not src or not dest or not env then return nil end
+  local target = { t0, t1 }
   local best, best_score
-  for _, rec in ipairs(load(src, dest)) do
+  for _, e in ipairs(current(src, dest, env, function(r)
+    return same_sel(r.sel, target) or (r.a <= t1 and r.d >= t0)
+  end)) do
+    local rec = e.rec
     local score
-    if rec.sel and math.abs(rec.sel[1] - t0) < 1e-6 and math.abs(rec.sel[2] - t1) < 1e-6 then
+    if same_sel(rec.sel, target) then
       score = math.huge
     else
       local ov = math.min(rec.c, t1) - math.max(rec.a, t0)
       if ov > 0 then score = ov end
     end
-    if score and (not best_score or score >= best_score) and in_envelope(env, rec) then best, best_score = rec, score end
+    if score and (not best_score or score >= best_score) then best, best_score = rec, score end
   end
-  return best and copy(best) or nil
+  if not best then return nil end
+  local t = copy(best)
+  t.read_back = best.read_back
+  return t
 end
 
 -- The throws in the envelope now whose A..D overlaps v0..v1 (newest first, one per word / time selection), as
--- editable copies: the throws that can be clicked in the throw editor's waveform.
+-- editable copies: the throws that can be clicked in the throw editor's waveform. Includes throws read back from
+-- the envelope (moved in REAPER).
 function M.list(src, dest, env, v0, v1)
   if not src or not dest or not env then return {} end
+  local found = current(src, dest, env, function(r) return r.d >= v0 and r.a <= v1 end)
   local out, seen = {}, {}
-  local list = load(src, dest)
-  for i = #list, 1, -1 do
-    local r = list[i]
-    if r.d >= v0 and r.a <= v1 then
-      local k = r.sel and string.format("%.6f-%.6f", r.sel[1], r.sel[2]) or ("#" .. i)
-      if not seen[k] and in_envelope(env, r) then
-        seen[k] = true
-        out[#out + 1] = copy(r)
-      end
+  for k = #found, 1, -1 do
+    local r = found[k].rec
+    local key = r.sel and string.format("%.6f-%.6f", r.sel[1], r.sel[2]) or ("#" .. found[k].i)
+    if not seen[key] then
+      seen[key] = true
+      local t = copy(r)
+      t.read_back = r.read_back
+      out[#out + 1] = t
     end
   end
   return out

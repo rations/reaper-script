@@ -183,20 +183,27 @@ end
 -- Curve of a section through the user's points. Between two neighbouring points the base curve's own piece is
 -- stretched to meet them, so a point added on the line changes nothing, and moving it bends the curve around it
 -- while keeping the chosen shape (all base curves are monotonic; a flat piece falls back to a straight line).
-function M.curve(base, nodes)
+-- With level (throw gain) and mode (envelope scaling) given, the stretch is done in the envelope's own scale, as
+-- the shapes are (see base): a piece of a straight shape (Type 1, the hold) between two points is then a straight
+-- line in REAPER's envelope lane, like a segment between two points there. Without them, in gain.
+function M.curve(base, nodes, level, mode)
   if not nodes or #nodes == 0 then return base end
   local xs, rs = { 0 }, { base(0) }
   for _, q in ipairs(nodes) do xs[#xs + 1] = q.x rs[#rs + 1] = q.r end
   xs[#xs + 1] = 1 rs[#rs + 1] = base(1)
+  local lane = level and level > 0 and mode
+  local function to(r) if lane then return reaper.ScaleToEnvelopeMode(mode, r * level) end return r end
+  local function from(v) if lane then return reaper.ScaleFromEnvelopeMode(mode, v) / level end return v end
   return function(x)
     local i = 1
     while i < #xs - 1 and x > xs[i + 1] do i = i + 1 end
-    local x0, x1, r0, r1 = xs[i], xs[i + 1], rs[i], rs[i + 1]
-    if x1 <= x0 then return r1 end
-    local b0, b1 = base(x0), base(x1)
+    local x0, x1, r0, r1 = xs[i], xs[i + 1], to(rs[i]), to(rs[i + 1])
+    if x1 <= x0 then return from(r1) end
+    local b0, b1 = to(base(x0)), to(base(x1))
     local u
-    if math.abs(b1 - b0) > 1e-4 then u = (base(x) - b0) / (b1 - b0) else u = (x - x0) / (x1 - x0) end
-    return r0 + (r1 - r0) * u
+    if math.abs(b1 - b0) > 1e-4 * math.max(math.abs(b0), math.abs(b1), 1e-9) then u = (to(base(x)) - b0) / (b1 - b0)
+    else u = (x - x0) / (x1 - x0) end
+    return from(r0 + (r1 - r0) * u)
   end
 end
 

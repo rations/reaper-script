@@ -81,7 +81,7 @@ function M.prepare(d)
   d.fn = {}
   for _, sec in ipairs({ "in", "hold", "out" }) do
     d.fn[sec] = Fd.curve(Fd.base(sec, d.in_shape or 1, d.out_shape or Fd.NATURAL, g, d.mode or 1, lo[sec]),
-      Fd.nodes(d.pts, sec))
+      Fd.nodes(d.pts, sec), g, d.mode or 1)
   end
 end
 

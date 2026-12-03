@@ -212,7 +212,7 @@ function M.write_pulse(env, t0, t1, gain, ramp, fade_in, fade_out, in_shape, out
   local function section(sec, ts, len)
     local nodes = Fd.nodes(pts, sec)
     if sec == "hold" and #nodes == 0 then return end
-    local f = Fd.curve(Fd.base(sec, in_shape, out_shape, gain, mode, LO[sec]), nodes)
+    local f = Fd.curve(Fd.base(sec, in_shape, out_shape, gain, mode, LO[sec]), nodes, gain, mode)
     local xs = { 0 }
     for _, q in ipairs(nodes) do xs[#xs + 1] = q.x end
     xs[#xs + 1] = 1
