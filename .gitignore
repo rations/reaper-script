@@ -2,3 +2,4 @@
 *.log
 /reference
 tools/deploy-host.local
+/CLAUDE.md
