@@ -295,14 +295,14 @@ function M.draw(p)
     local xq = tx(reaper.TimeMap2_QNToTime(0, q))
     ImGui.DrawList_AddLine(dl, xq, y0 + h - 6, xq, y0 + h, 0xFFFFFF60, 1)
   end
-  -- existing envelope on the chosen return (dim)
+  -- existing envelope on the chosen return (REAPER's envelope, thin magenta: not orange, which is the throw being edited)
   if p.env then
     local mode = reaper.GetEnvelopeScalingMode(p.env)
     local px, py
     for c = 0, cols, 2 do
       local _, raw = reaper.Envelope_Evaluate(p.env, xt(x0 + c), 48000, 1)
       local yy = gy(reaper.ScaleFromEnvelopeMode(mode, raw))
-      if px then ImGui.DrawList_AddLine(dl, px, py, x0 + c, yy, 0xC08030A0, 1.5) end
+      if px then ImGui.DrawList_AddLine(dl, px, py, x0 + c, yy, 0xD860C8D0, 1.5) end
       px, py = x0 + c, yy
     end
   end
@@ -328,7 +328,7 @@ function M.draw(p)
     for c = ca, cb do
       local _, raw = reaper.Envelope_Evaluate(p.env, xt(x0 + c), 48000, 1)
       local yy = gy(reaper.ScaleFromEnvelopeMode(emode, raw))
-      if px then ImGui.DrawList_AddLine(dl, px, py, x0 + c, yy, 0xFFD890FF, 2.5) end
+      if px then ImGui.DrawList_AddLine(dl, px, py, x0 + c, yy, 0xFFA0F0FF, 2.5) end
       px, py = x0 + c, yy
     end
   end
