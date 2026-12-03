@@ -25,6 +25,7 @@ local st = {
   meta = nil,
   sel = {},             -- selected word indices -> true
   anchor = nil,
+  tsel = nil,           -- {a, b}: the time selection Throw Editor set itself (words, its ruler, a clicked throw)
   job = nil,
   msg = "",
   sends = {},
@@ -151,19 +152,35 @@ local function sel_range()
   return a, b
 end
 
+-- Set REAPER's time selection from Throw Editor (selected words, the throw editor's ruler, a clicked throw) and
+-- remember it: only a time selection made here is a target (own_tsel).
+local function set_tsel(a, b)
+  reaper.GetSet_LoopTimeRange(true, false, a, b, false)
+  st.tsel = { a, b }
+end
+
+-- REAPER's time selection if Throw Editor made it (still unchanged), else nil. One made in REAPER itself (e.g. over
+-- the whole song, to ride the send's baseline) is not a target: the lyrics and the throw editor leave it alone.
+local function own_tsel()
+  local a, b = reaper.GetSet_LoopTimeRange(false, false, 0, 0, false)
+  if b > a and st.tsel and math.abs(a - st.tsel[1]) < 1e-6 and math.abs(b - st.tsel[2]) < 1e-6 then return a, b end
+  return nil
+end
+
 local function sync_time_selection()
   local a, b = sel_range()
   if a then
-    reaper.GetSet_LoopTimeRange(true, false, a, b, false)
+    set_tsel(a, b)
     reaper.SetEditCurPos(a, false, false)
   end
 end
 
--- What the buttons act on: selected words (one span per run of neighbouring words), else REAPER's time selection.
+-- What the buttons act on: selected words (one span per run of neighbouring words), else a time selection made in
+-- Throw Editor (Shift+drag in the throw editor's ruler). REAPER's own time selections are not used.
 local function target_spans()
   if sel_count() > 0 then return W.selected_spans(st.words, st.sel), "words" end
-  local a, b = reaper.GetSet_LoopTimeRange(false, false, 0, 0, false)
-  if b > a then return { { t0 = a, t1 = b } }, "time selection" end
+  local a, b = own_tsel()
+  if a then return { { t0 = a, t1 = b } }, "time selection" end
   return {}, nil
 end
 
@@ -198,7 +215,7 @@ end
 local function do_remove(s)
   Pv.stop() -- a live preview is taken away before writing for real
   local spans, kind = target_spans()
-  if #spans == 0 then st.msg = "Select words, or make a time selection in REAPER." return end
+  if #spans == 0 then st.msg = "Select words, or Shift+drag a time selection in the throw editor's ruler." return end
   local ramp = st.cfg.ramp_ms / 1000
   local env = S.peek_env(st.src, s.idx)
   local out = {}
@@ -391,7 +408,7 @@ local function draw_words()
     st.rdrag = nil
     ImGui.TextWrapped(ctx, "No words yet for this track. Click “Transcribe” (audio) or it will list MIDI notes for MIDI tracks.")
     ImGui.Spacing(ctx)
-    ImGui.TextWrapped(ctx, "You can also make a time selection in REAPER and use the buttons on the right.")
+    ImGui.TextWrapped(ctx, "You can also Shift+drag a time selection in the throw editor's ruler and use the buttons on the right.")
     return
   end
   local avail_w = ImGui.GetContentRegionAvail(ctx)
@@ -902,7 +919,8 @@ local function draft_signature()
   local idxs = {}
   for i in pairs(st.sel) do idxs[#idxs + 1] = i end
   table.sort(idxs)
-  local a, b = reaper.GetSet_LoopTimeRange(false, false, 0, 0, false)
+  local a, b = own_tsel()
+  if not a then a, b = 0, 0 end
   local target = table.concat({ table.concat(idxs, ","), #idxs == 0 and string.format("%.4f-%.4f", a, b) or "",
     tostring(st.src), tostring(st.wave_send) }, "|")
   local parts = { target }
@@ -1046,7 +1064,7 @@ local function draw_wave_panel()
   end
   if not d then
     ImGui.TextDisabled(ctx, "Select one word, a run of neighbouring words, or Shift+drag a time selection in the ruler " ..
-      "above the waveform (or make one in REAPER) to shape a throw here.")
+      "above the waveform to shape a throw here. (Time selections made in REAPER are left alone.)")
     if not st.view_set then -- nothing shown yet: start around the edit cursor
       local cur = reaper.GetCursorPosition()
       st.view0 = math.max(0, cur - 0.5)
@@ -1167,9 +1185,12 @@ local function draw_wave_panel()
     draft = d, draft_hidden = d ~= nil and not d.loaded, env = env, throws = others, sel = tb > ta and { ta, tb } or nil, snap = st.cfg.snap, top_db = top_db,
     height = math.max(80, select(2, ImGui.GetContentRegionAvail(ctx)) - 4) })
   -- the ruler's tabs set REAPER's time selection, live while dragging (the loop points follow it when REAPER's
-  -- "loop points linked to time selection" is on, as by default). Words no longer matching it are deselected
-  -- (M.frame), so the time selection becomes what the editor and the buttons act on.
-  if Wv.sel_drag then reaper.GetSet_LoopTimeRange(true, false, Wv.sel_drag[1], Wv.sel_drag[2], false) end
+  -- "loop points linked to time selection" is on, as by default). The selected words are let go, so the time
+  -- selection becomes what the editor and the buttons act on.
+  if Wv.sel_drag then
+    set_tsel(Wv.sel_drag[1], Wv.sel_drag[2])
+    if next(st.sel) then st.sel, st.anchor = {}, nil end
+  end
   -- hand scroll in the ruler: the waveform moves with the mouse
   if Wv.pan_view then st.view0, st.view1 = Wv.pan_view[1], Wv.pan_view[2] Wv.pan_view = nil end
   -- a word's name clicked in the waveform: select it, as a click in the lyrics does; the view stays
@@ -1211,7 +1232,7 @@ local function draw_wave_panel()
         break
       end
     end
-    reaper.GetSet_LoopTimeRange(true, false, sa, sb, false)
+    set_tsel(sa, sb)
     st.keep_view = true
     st.draft_sig, st.draft_tsig = draft_signature()
     reset_draft()
@@ -1220,7 +1241,7 @@ local function draw_wave_panel()
   if Wv.sel_done then
     local r = Wv.sel_done
     Wv.sel_done = nil
-    reaper.GetSet_LoopTimeRange(true, false, r[1], r[2], false)
+    set_tsel(r[1], r[2])
     if next(st.sel) then st.sel, st.anchor = {}, nil end
     st.keep_view = true
     st.draft_sig, st.draft_tsig = draft_signature()
@@ -1301,13 +1322,8 @@ function M.frame()
     end
   end
   refresh(false)
-  -- selected words follow REAPER's time selection: once it is changed (here or in REAPER) so that it no longer
-  -- covers exactly the selected words, they are deselected and the time selection is the target
-  if next(st.sel) then
-    local a, b = sel_range()
-    local ta, tb = reaper.GetSet_LoopTimeRange(false, false, 0, 0, false)
-    if not a or math.abs(ta - a) > 1e-6 or math.abs(tb - b) > 1e-6 then st.sel, st.anchor = {}, nil end
-  end
+  -- Selected words stay selected when the time selection is changed in REAPER (e.g. over the whole song, to ride
+  -- the send's baseline): only choices made in Throw Editor (the lyrics, the throw editor) change the target.
 
   ImGui.SetNextWindowSize(ctx, 1000, 680, ImGui.Cond_FirstUseEver)
   local visible, open = ImGui.Begin(ctx, "Throw Editor", true)
