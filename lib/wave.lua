@@ -15,6 +15,7 @@
 -- Verified: a TRACK audio accessor works in PROJECT time (start = first item position) and reads pre-FX audio.
 
 local Fd = require("fades")
+local Wh = require("wheel")
 
 local M = {}
 
@@ -116,11 +117,12 @@ end
 
 --[[ Draw the editor and handle dragging.
   p = { ImGui=, ctx=, track=, words=, view0=, view1=, draft={a,b,c,d,level_db}|nil, env=existing envelope|nil,
-        sel={t0, t1}|nil (REAPER's time selection), snap=bool, height=number,
+        sel={t0, t1}|nil (REAPER's time selection), snap=bool, height=number, is_mac=bool (wheel modifier names),
         draft_hidden=bool (the draft is not in the envelope: it is not drawn and has no handles; a drag across the
         waveform draws it, which writes it) }
   Outputs for the caller: M.rdrag (ruler being dragged), M.sel_drag / M.sel_done (time selection from the ruler),
   M.pan_view = {v0, v1} (hand scroll in the ruler; the caller takes it as its view and clears it),
+  M.wheel_view = {v0, v1} (mouse wheel zoom / scroll, as in REAPER; taken the same way),
   M.delete = the draft or one of p.throws, chosen with right-click > Delete throw (the caller deletes it),
   M.word_click = index into p.words of a word whose name (top strip of the waveform) was clicked (the caller
   selects it, as a click in the lyrics does).
@@ -217,6 +219,16 @@ function M.draw(p)
   local hovered, active = ImGui.IsItemHovered(ctx), ImGui.IsItemActive(ctx)
   local activated = ImGui.IsItemActivated(ctx)
   local dl = ImGui.GetWindowDrawList(ctx)
+  -- the mouse wheel over the ruler or the waveform does what it does in REAPER's arrange view (wheel.lua: zoom
+  -- around the mouse, or scroll), not in the middle of a drag
+  if (hovered or r_hover) and not active and not r_active then
+    local wv, wh = ImGui.GetMouseWheel(ctx)
+    if wv ~= 0 or wh ~= 0 then
+      local mx = ImGui.GetMousePos(ctx)
+      local a, b = Wh.view(ImGui, ImGui.GetKeyMods(ctx), wv, wh, v0, v1, math.max(0, math.min(1, (mx - x0) / w)), p.is_mac)
+      if a then M.wheel_view = { a, b } end
+    end
+  end
   local function tx(t) return x0 + (t - v0) / (v1 - v0) * w end
   local function xt(x) return v0 + (x - x0) / w * (v1 - v0) end
   local mode = (p.draft and p.draft.mode) or (p.env and reaper.GetEnvelopeScalingMode(p.env)) or 1

@@ -1196,7 +1196,7 @@ local function draw_wave_panel()
   end
   Wv.draw({ ImGui = ImGui, ctx = ctx, track = st.src, words = st.words, view0 = st.view0, view1 = st.view1,
     draft = d, draft_hidden = d ~= nil and not d.loaded, env = env, throws = others, sel = tb > ta and { ta, tb } or nil, snap = st.cfg.snap, top_db = top_db,
-    height = math.max(80, select(2, ImGui.GetContentRegionAvail(ctx)) - 4) })
+    is_mac = P.is_mac, height = math.max(80, select(2, ImGui.GetContentRegionAvail(ctx)) - 4) })
   -- the ruler's tabs set REAPER's time selection, live while dragging (the loop points follow it when REAPER's
   -- "loop points linked to time selection" is on, as by default). The selected words are let go, so the time
   -- selection becomes what the editor and the buttons act on.
@@ -1206,6 +1206,8 @@ local function draw_wave_panel()
   end
   -- hand scroll in the ruler: the waveform moves with the mouse
   if Wv.pan_view then st.view0, st.view1 = Wv.pan_view[1], Wv.pan_view[2] Wv.pan_view = nil end
+  -- mouse wheel over the throw editor: zoom / scroll as REAPER's arrange view does
+  if Wv.wheel_view then st.view0, st.view1 = Wv.wheel_view[1], Wv.wheel_view[2] Wv.wheel_view = nil end
   -- a word's name clicked in the waveform: select it, as a click in the lyrics does; the view stays
   if Wv.word_click then
     local i = Wv.word_click
@@ -1367,7 +1369,9 @@ function M.frame()
       draw_editor()
       ImGui.EndChild(ctx)
     end
-    if ImGui.BeginChild(ctx, "wave", left_w, 0, ImGui.ChildFlags_Borders) then
+    -- the wheel over the throw editor zooms / scrolls its timeline, not this panel or the window
+    if ImGui.BeginChild(ctx, "wave", left_w, 0, ImGui.ChildFlags_Borders,
+        ImGui.WindowFlags_NoScrollWithMouse | ImGui.WindowFlags_NoScrollbar) then
       draw_wave_panel()
       ImGui.EndChild(ctx)
     end
