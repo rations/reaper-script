@@ -8,6 +8,9 @@
 -- throw, read right after writing it.
 -- A throw counts as "in the envelope" while the envelope still gives those values. Older versions are kept (up to
 -- MAX per return), so after Undo/Redo the version that is back in the envelope is found again.
+-- fps = earlier fingerprints of the same throw (up to MAX_FP): a throw is drawn again when a throw next to it is
+-- written, moved or deleted (sends.render), which changes its envelope (a neighbour cut its tail, or gave it back);
+-- it is then recorded again, and the fingerprints it had are kept so that it is still found after Undo.
 -- Values are compared as gain with a tolerance: restoring an envelope from its state chunk (live preview) rounds
 -- times and gains to 8 decimals (seen on REAPER 7.61), which must not count as a change.
 
@@ -18,6 +21,7 @@ local EXT = "VocalFX" -- storage name in projects (kept from the script's first 
 local FP_N = 24
 local MAX = 80          -- records kept per source + return
 local TOL = 1e-4        -- gain tolerance: 1e-4 absolute (-80 dB) + 1e-4 relative
+local MAX_FP = 6        -- earlier fingerprints kept per record
 
 local function key(src, dest)
   return "throws:" .. reaper.GetTrackGUID(src) .. ":" .. reaper.GetTrackGUID(dest)
@@ -45,16 +49,25 @@ local function fingerprint(env, a, d)
   return fp
 end
 
-local function in_envelope(env, rec)
-  if not env or type(rec.fp) ~= "table" or #rec.fp ~= FP_N then return false end
-  local mode = reaper.GetEnvelopeScalingMode(env)
-  local now = fingerprint(env, rec.a, rec.d)
+local function same_fp(mode, fp, now)
+  if type(fp) ~= "table" or #fp ~= FP_N then return false end
   for k = 1, FP_N do
-    local g0 = reaper.ScaleFromEnvelopeMode(mode, rec.fp[k])
+    local g0 = reaper.ScaleFromEnvelopeMode(mode, fp[k])
     local g1 = reaper.ScaleFromEnvelopeMode(mode, now[k])
     if math.abs(g1 - g0) > TOL + TOL * math.abs(g0) then return false end
   end
   return true
+end
+
+local function in_envelope(env, rec)
+  if not env or type(rec.fp) ~= "table" then return false end
+  local mode = reaper.GetEnvelopeScalingMode(env)
+  local now = fingerprint(env, rec.a, rec.d)
+  if same_fp(mode, rec.fp, now) then return true end
+  for _, fp in ipairs(type(rec.fps) == "table" and rec.fps or {}) do
+    if same_fp(mode, fp, now) then return true end
+  end
+  return false
 end
 
 -- Copy of the throw fields only (no fingerprint), safe to edit.
@@ -89,10 +102,26 @@ M.same = same_throw
 function M.record(src, dest, env, throws)
   if not src or not dest or not env then return end
   local list = load(src, dest)
+  local mode = reaper.GetEnvelopeScalingMode(env)
   for _, t in ipairs(throws or {}) do
-    for i = #list, 1, -1 do if same_throw(list[i], t) then table.remove(list, i) end end
     local rec = copy(t)
     rec.fp = fingerprint(env, t.a, t.d)
+    -- the fingerprints the same throw had before (newest first), so the versions Undo brings back are found
+    local olds = {}
+    for i = #list, 1, -1 do
+      if same_throw(list[i], t) then
+        local r = table.remove(list, i)
+        if type(r.fp) == "table" then olds[#olds + 1] = r.fp end
+        for _, fp in ipairs(type(r.fps) == "table" and r.fps or {}) do olds[#olds + 1] = fp end
+      end
+    end
+    rec.fps = {}
+    for _, fp in ipairs(olds) do
+      local dup = same_fp(mode, fp, rec.fp)
+      for _, kept in ipairs(rec.fps) do if dup then break end dup = same_fp(mode, fp, kept) end
+      if not dup and #rec.fps < MAX_FP then rec.fps[#rec.fps + 1] = fp end
+    end
+    if #rec.fps == 0 then rec.fps = nil end
     list[#list + 1] = rec
   end
   local i = 1

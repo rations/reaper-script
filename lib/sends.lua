@@ -280,26 +280,120 @@ function M.peek_env(src, send_idx)
   return env
 end
 
+--[[ Rewrite part of the envelope: clear some spans, write some throws, and keep the other throws that overlap them.
+  clear:  { {s, e}, ... } point ranges to clear (a throw's old version, a removed throw; already padded by ramp)
+  writes: throws to write { {t0=, t1=, gain=, fade_in=, fade_out=, in_shape=, out_shape=, pts=}, ... }
+  keep:   the other throws on this send that are in the envelope now (throw records: a, b, c, d, level_db, in_shape,
+          out_shape, pts), to be left as they are.
+  Every part of the envelope that changes is widened to take in the kept throws overlapping it (and the ones
+  overlapping those). In each such part the level just outside it is the baseline: the part is cleared back to it
+  and its throws are written again, in order of their start, each from the level the envelope has where it starts
+  (the baseline, or the tail of an earlier throw it starts in) and back to the level after it. So a throw written
+  next to or over another one never takes that throw's level for the baseline, and the other throw is redrawn whole
+  from its own settings (a neighbour that is moved or deleted gives back the tail it had cut).
+  Returns the kept throws that were written again (their envelope changed: the caller records them again). ]]
+function M.render(env, clear, writes, keep, ramp)
+  local mode = reaper.GetEnvelopeScalingMode(env)
+  local z = reaper.ScaleToEnvelopeMode(mode, 0)
+  local items = {} -- everything to write: {span = {s, e}, w = write-style throw, keep = record or nil, order}
+  for _, w in ipairs(writes or {}) do
+    local a, b = M.edges(w.t0, w.t1, ramp, w.fade_in, w.fade_out)
+    items[#items + 1] = { span = { a, b }, w = w, order = 2 }
+  end
+  local ivs = {}
+  for _, c in ipairs(clear or {}) do ivs[#ivs + 1] = { c[1], c[2] } end
+  for _, it in ipairs(items) do ivs[#ivs + 1] = { it.span[1], it.span[2] } end
+  local function merge()
+    table.sort(ivs, function(x, y) return x[1] < y[1] end)
+    local out = {}
+    for _, iv in ipairs(ivs) do
+      local last = out[#out]
+      if last and iv[1] <= last[2] + EPS then last[2] = math.max(last[2], iv[2]) else out[#out + 1] = { iv[1], iv[2] } end
+    end
+    ivs = out
+  end
+  merge()
+  -- take in the kept throws that overlap a changing part, until no more do
+  local taken = {}
+  local spans = {}
+  for i, k in ipairs(keep or {}) do spans[i] = { M.edges(k.a, k.c, ramp, k.b - k.a, k.d - k.c) } end
+  local grew = true
+  while grew do
+    grew = false
+    for i, sp in ipairs(spans) do
+      if not taken[i] then
+        for _, iv in ipairs(ivs) do
+          if sp[1] <= iv[2] + EPS and sp[2] >= iv[1] - EPS then
+            taken[i], grew = true, true
+            ivs[#ivs + 1] = { sp[1], sp[2] }
+            break
+          end
+        end
+      end
+    end
+    if grew then merge() end
+  end
+  local rewritten = {}
+  for i, k in ipairs(keep or {}) do
+    if taken[i] then
+      rewritten[#rewritten + 1] = k
+      items[#items + 1] = { span = spans[i], keep = k, order = 1, w = { t0 = k.a, t1 = k.c, gain = 10 ^ (k.level_db / 20),
+        fade_in = k.b - k.a, fade_out = k.d - k.c, in_shape = k.in_shape, out_shape = k.out_shape, pts = k.pts } }
+    end
+  end
+  -- clear each part back to its baseline (the level just outside it; all parts are read before any is changed)
+  local lo = {}
+  for n, iv in ipairs(ivs) do lo[n] = { value_at(env, iv[1] - EPS), value_at(env, iv[2] + EPS) } end
+  for n, iv in ipairs(ivs) do
+    reaper.DeleteEnvelopePointRange(env, iv[1] - EPS, iv[2] + EPS)
+    if lo[n][1] > z + 1e-9 or lo[n][2] > z + 1e-9 then
+      reaper.InsertEnvelopePoint(env, iv[1], lo[n][1], 0, 0, false, true)
+      reaper.InsertEnvelopePoint(env, iv[2], lo[n][2], 0, 0, false, true)
+    end
+  end
+  reaper.Envelope_SortPoints(env)
+  -- write the throws in order of their start (kept throws before a new one starting at the same time)
+  for n, it in ipairs(items) do it.n = n end
+  table.sort(items, function(x, y)
+    if math.abs(x.span[1] - y.span[1]) > 1e-12 then return x.span[1] < y.span[1] end
+    if x.order ~= y.order then return x.order < y.order end
+    return x.n < y.n
+  end)
+  for _, it in ipairs(items) do
+    local w = it.w
+    M.write_pulse(env, w.t0, w.t1, w.gain, ramp, w.fade_in, w.fade_out, w.in_shape, w.out_shape, w.pts)
+  end
+  return rewritten
+end
+
 --[[ Apply an operation to one send for a list of spans, as ONE undo step.
   op = "pulse" (spans get throws) or "remove". spans: { {t0=, t1=, fade_in=, fade_out=, in_shape=, out_shape=, pts=, clear=} }
-  in project time (fade_in/fade_out in seconds, shapes as in write_pulse; all optional). ]]
-function M.apply(src, send_idx, dest_label, spans, op, gain, ramp, desc)
+  in project time (fade_in/fade_out in seconds, shapes as in write_pulse; all optional).
+  keep (optional) = the other throws on this send in the envelope now (throw records), kept whole (see render).
+  Returns ok, and the kept throws that were written again (to be recorded again by the caller). ]]
+function M.apply(src, send_idx, dest_label, spans, op, gain, ramp, desc, keep)
   reaper.Undo_BeginBlock()
   reaper.PreventUIRefresh(1)
   local env = M.get_env(src, send_idx)
+  local rewritten = {}
   if env then
+    local clear, writes = {}, {}
     for _, s in ipairs(spans) do
-      -- s.clear = {t0, t1}: the previous version of a throw being re-edited; it is removed first (same undo step)
-      if s.clear then M.remove_range(env, s.clear[1], s.clear[2], ramp) end
-      if op == "remove" then M.remove_range(env, s.t0, s.t1, ramp)
-      else M.write_pulse(env, s.t0, s.t1, gain, ramp, s.fade_in, s.fade_out, s.in_shape, s.out_shape, s.pts) end
+      -- s.clear = {a, d}: the previous version of a throw being re-edited; it is cleared first (same undo step)
+      if s.clear then clear[#clear + 1] = { s.clear[1] - ramp, s.clear[2] + ramp } end
+      if op == "remove" then clear[#clear + 1] = { s.t0 - ramp, s.t1 + ramp }
+      else
+        writes[#writes + 1] = { t0 = s.t0, t1 = s.t1, gain = gain, fade_in = s.fade_in or 0, fade_out = s.fade_out or 0,
+          in_shape = s.in_shape, out_shape = s.out_shape, pts = s.pts }
+      end
     end
+    rewritten = M.render(env, clear, writes, keep, ramp)
   end
   reaper.PreventUIRefresh(-1)
   reaper.TrackList_AdjustWindows(false)
   reaper.UpdateArrange()
   reaper.Undo_EndBlock(desc or ("Throw Editor: " .. op .. " on " .. dest_label), -1)
-  return env ~= nil
+  return env ~= nil, rewritten
 end
 
 -- Close several sends of src over several spans, as ONE undo step (used by "Undo all").

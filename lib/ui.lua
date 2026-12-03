@@ -210,27 +210,57 @@ local function throw_for(sp)
     in_shape = st.cfg.fade_in_shape, out_shape = st.cfg.fade_out_shape }
 end
 
+-- Is record r a version of throw t (the draft being edited, or a throw picked in the waveform)? Same target (the
+-- words / time selection it was made for), or the span that is in the envelope for it.
+local function version_of(r, t)
+  if r.sel and t.sel and math.abs(r.sel[1] - t.sel[1]) < 1e-6 and math.abs(r.sel[2] - t.sel[2]) < 1e-6 then return true end
+  local a, d = t.a, t.d
+  if t.applied then a, d = t.applied.a, t.applied.d end
+  return math.abs(r.a - a) < 1e-6 and math.abs(r.d - d) < 1e-6
+end
+
+-- The throws on return s that are in the envelope now, except those skip(r) is true for: the throws a write on s
+-- keeps whole (sends.render redraws the ones next to or under the change from their own settings).
+local function keep_on(s, env, skip)
+  local out = {}
+  if not env then return out end
+  for _, r in ipairs(Th.list(st.src, s.dest, env, -math.huge, math.huge)) do
+    if not (skip and skip(r)) then out[#out + 1] = r end
+  end
+  return out
+end
+
 -- Remove: the throws over each target span, its hold and tail (as the defaults give them) are taken out; the send
--- goes back to its level around them (sends.remove_range).
+-- goes back to its level around them. Throws of other words that overlap are kept whole (sends.render).
 local function do_remove(s)
   Pv.stop() -- a live preview is taken away before writing for real
   local spans, kind = target_spans()
   if #spans == 0 then st.msg = "Select words, or Shift+drag a time selection in the throw editor's ruler." return end
   local ramp = st.cfg.ramp_ms / 1000
   local env = S.peek_env(st.src, s.idx)
-  local out = {}
+  local out, owned = {}, {}
   for _, sp in ipairs(spans) do
     -- the word's own throw as it is now (moved start, longer tail...), and at least the default length after it
     local c = sp.t1 + L("hold", sp.t1)
     local t0, t1 = sp.t0, c + L("fade_out", c)
     local rec = env and Th.find(st.src, s.dest, env, sp.t0, sp.t1)
-    if rec then t0, t1 = math.min(t0, rec.a), math.max(t1, rec.d) end
+    if rec then t0, t1 = math.min(t0, rec.a), math.max(t1, rec.d) owned[#owned + 1] = rec end
     out[#out + 1] = { t0 = t0, t1 = t1 }
   end
   local desc = string.format("Throw Editor: Remove → %s (%d %s)", s.label, #out, #out == 1 and "span" or "spans")
-  if S.apply(st.src, s.idx, s.label, out, "remove", S.db_to_gain(st.cfg.level_db), ramp, desc) then
+  -- kept: throws whose open part (A to C) is outside the target words / time selection, other than their own throws
+  local keep = keep_on(s, env, function(r)
+    for _, sp in ipairs(spans) do
+      if r.a < sp.t1 and r.c > sp.t0 then return true end
+    end
+    for _, rec in ipairs(owned) do if version_of(r, rec) then return true end end
+    return false
+  end)
+  local ok, rewritten = S.apply(st.src, s.idx, s.label, out, "remove", S.db_to_gain(st.cfg.level_db), ramp, desc, keep)
+  if ok then
     st.msg = desc:gsub("^Throw Editor: ", "") .. " — on " .. kind
-    Th.record(st.src, s.dest, S.peek_env(st.src, s.idx), {}) -- (records no longer in the envelope are not found)
+    -- the throws drawn again are recorded again (records no longer in the envelope are not found)
+    Th.record(st.src, s.dest, S.peek_env(st.src, s.idx), rewritten)
     st.draft_sig, st.draft_tsig = nil, nil -- the throw editor reloads: no throw there now
     st.keep_view = true
   else
@@ -945,12 +975,17 @@ end
 local function commit(d, s)
   Pv.stop()
   local desc = string.format("Throw Editor: throw → %s", s.label)
-  local ok = S.apply(st.src, s.idx, s.label, { { t0 = d.a, t1 = d.c, fade_in = d.b - d.a, fade_out = d.d - d.c,
+  -- the other throws on this return are kept whole: the ones next to or under this one are drawn again
+  local keep = keep_on(s, S.peek_env(st.src, s.idx), function(r) return version_of(r, d) end)
+  local ok, rewritten = S.apply(st.src, s.idx, s.label, { { t0 = d.a, t1 = d.c, fade_in = d.b - d.a, fade_out = d.d - d.c,
     in_shape = d.in_shape, out_shape = d.out_shape, pts = d.pts,
     clear = d.applied and { d.applied.a, d.applied.d } or nil } }, "pulse",
-    S.db_to_gain(d.level_db), st.cfg.ramp_ms / 1000, desc)
+    S.db_to_gain(d.level_db), st.cfg.ramp_ms / 1000, desc, keep)
   if ok then
-    Th.record(st.src, s.dest, S.peek_env(st.src, s.idx), { d })
+    local recs = {}
+    for _, r in ipairs(rewritten) do recs[#recs + 1] = r end
+    recs[#recs + 1] = d
+    Th.record(st.src, s.dest, S.peek_env(st.src, s.idx), recs)
     d.loaded, d.applied = true, { a = d.a, d = d.d }
     st.msg = desc:gsub("^Throw Editor: ", "") .. " (written)"
   else
@@ -967,8 +1002,11 @@ local function delete_throw(r, s)
   local a, d = r.a, r.d
   if r.applied then a, d = r.applied.a, r.applied.d end -- the version in the envelope
   local desc = string.format("Throw Editor: delete throw → %s", s.label)
-  if S.apply(st.src, s.idx, s.label, { { t0 = a, t1 = d } }, "remove", 1, st.cfg.ramp_ms / 1000, desc) then
+  local keep = keep_on(s, S.peek_env(st.src, s.idx), function(x) return version_of(x, r) end)
+  local ok, rewritten = S.apply(st.src, s.idx, s.label, { { t0 = a, t1 = d } }, "remove", 1, st.cfg.ramp_ms / 1000, desc, keep)
+  if ok then
     st.msg = desc:gsub("^Throw Editor: ", "")
+    Th.record(st.src, s.dest, S.peek_env(st.src, s.idx), rewritten) -- neighbours drawn again (tails given back)
   else
     st.msg = "Could not get the send's volume envelope."
   end
@@ -1255,7 +1293,10 @@ local function draw_wave_panel()
     local key = Pv.key(d, ramp, s.idx)
     if not st.base_key then st.base_key = key end
     if Wv.dragging or st.panel_active then -- (re-read: a drag may have started in Wv.draw this frame)
-      if key ~= st.base_key or Pv.active() then Pv.update(st.src, s.idx, s.dest, d, ramp, key, 0.04) end
+      if key ~= st.base_key or Pv.active() then
+        Pv.update(st.src, s.idx, s.dest, d, ramp, key, 0.04,
+          function(e) return keep_on(s, e, function(r) return version_of(r, d) end) end)
+      end
     elseif Wv.rdrag then -- the time selection is being moved: the editor follows when it is let go
     elseif key ~= st.base_key then
       commit(d, s)
